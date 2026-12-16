@@ -1,0 +1,1623 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Konaseema HD-2D — First 15s (Tholakari & Dalwa)</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 1080px;
+    height: 1920px;
+    overflow: hidden;
+    background: #0d1117;
+    font-family: 'Segoe UI', system-ui, sans-serif;
+  }
+  #stage {
+    position: relative;
+    width: 1080px;
+    height: 1920px;
+  }
+  #gl {
+    position: absolute;
+    inset: 0;
+    width: 1080px;
+    height: 1920px;
+    display: block;
+  }
+  #hud {
+    position: absolute;
+    inset: 0;
+    width: 1080px;
+    height: 1920px;
+    pointer-events: none;
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/reel/vendor/three.module.js",
+    "three/addons/": "/reel/vendor/addons/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="stage">
+  <canvas id="gl" width="1080" height="1920"></canvas>
+  <canvas id="hud" width="1080" height="1920"></canvas>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const W = 1080, H = 1920;
+const DURATION = 15.20;
+
+const glCanvas = document.getElementById('gl');
+const hudCanvas = document.getElementById('hud');
+const hudCtx = hudCanvas.getContext('2d');
+
+// Composite canvas for frame-exact export (WebGL + HUD captions)
+const outCanvas = document.createElement('canvas');
+outCanvas.width = W;
+outCanvas.height = H;
+const outCtx = outCanvas.getContext('2d');
+
+// ============================================================================
+// DETERMINISTIC PRNG
+// ============================================================================
+function mulberry32(seed) {
+  return function() {
+    let t = seed += 0x6D2B79F5;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rand = mulberry32(20261216);
+
+// ============================================================================
+// MATH & EASING HELPERS
+// ============================================================================
+const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
+const lerp = (a, b, t) => a + (b - a) * t;
+const smoothstep = (e0, e1, x) => {
+  const t = clamp((x - e0) / (e1 - e0));
+  return t * t * (3 - 2 * t);
+};
+const easeOutCubic = (t) => 1 - Math.pow(1 - clamp(t), 3);
+const easeInOutCubic = (t) => {
+  t = clamp(t);
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+};
+
+// ============================================================================
+// PROCEDURAL PBR TEXTURES (Cracked Clay, Dirt Bund, Stone Sluice, Palm Bark)
+// ============================================================================
+function createCrackedClayTextures() {
+  const S = 512;
+  const colC = document.createElement('canvas'); colC.width = S; colC.height = S;
+  const cc = colC.getContext('2d');
+  const bmpC = document.createElement('canvas'); bmpC.width = S; bmpC.height = S;
+  const bc = bmpC.getContext('2d');
+
+  // Generate Voronoi cell centers for realistic dried mud cracks
+  const rng = mulberry32(9912);
+  const pts = [];
+  const N = 42;
+  for (let i = 0; i < N; i++) pts.push({ x: rng() * S, y: rng() * S });
+
+  const colImg = cc.createImageData(S, S);
+  const bmpImg = bc.createImageData(S, S);
+
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      let d1 = 1e9, d2 = 1e9, id1 = 0;
+      for (let i = 0; i < N; i++) {
+        // Tileable distance
+        let dx = Math.abs(x - pts[i].x); if (dx > S * 0.5) dx = S - dx;
+        let dy = Math.abs(y - pts[i].y); if (dy > S * 0.5) dy = S - dy;
+        const d = Math.sqrt(dx * dx + dy * dy);
+        if (d < d1) { d2 = d1; d1 = d; id1 = i; }
+        else if (d < d2) { d2 = d; }
+      }
+      const edge = d2 - d1;
+      const crack = smoothstep(0.0, 7.5, edge); // 0 inside deep crack, 1 on plate
+      const curl = smoothstep(6.0, 26.0, edge);
+      const grain = (Math.sin(x * 0.37 + y * 0.21) * 0.5 + 0.5) * 14;
+      const plateTint = ((id1 * 37) % 19) - 9;
+
+      const idx = (y * S + x) * 4;
+      // Sun-baked ochre clay with deep umber cracks
+      const r = clamp((58 + crack * (132 + plateTint) - (1 - curl) * 18 + grain), 0, 255);
+      const g = clamp((40 + crack * (94 + plateTint * 0.7) - (1 - curl) * 14 + grain * 0.8), 0, 255);
+      const b = clamp((26 + crack * (56 + plateTint * 0.4) - (1 - curl) * 10 + grain * 0.5), 0, 255);
+      colImg.data[idx] = r; colImg.data[idx + 1] = g; colImg.data[idx + 2] = b; colImg.data[idx + 3] = 255;
+
+      const hVal = clamp((crack * 215 + curl * 35), 0, 255);
+      bmpImg.data[idx] = hVal; bmpImg.data[idx + 1] = hVal; bmpImg.data[idx + 2] = hVal; bmpImg.data[idx + 3] = 255;
+    }
+  }
+  cc.putImageData(colImg, 0, 0);
+  bc.putImageData(bmpImg, 0, 0);
+
+  const map = new THREE.CanvasTexture(colC);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(6, 6);
+  map.colorSpace = THREE.SRGBColorSpace;
+
+  const bump = new THREE.CanvasTexture(bmpC);
+  bump.wrapS = bump.wrapT = THREE.RepeatWrapping;
+  bump.repeat.set(6, 6);
+
+  return { map, bump };
+}
+
+function createBundSoilTexture() {
+  const S = 512;
+  const c = document.createElement('canvas'); c.width = S; c.height = S;
+  const g = c.getContext('2d');
+  g.fillStyle = '#8b6a46';
+  g.fillRect(0, 0, S, S);
+
+  const rng = mulberry32(4411);
+  // Warm alluvial Konaseema path with grassy edges
+  const grad = g.createLinearGradient(0, 0, S, 0);
+  grad.addColorStop(0.0, '#4c6d32');
+  grad.addColorStop(0.18, '#6a7a3e');
+  grad.addColorStop(0.28, '#96744e');
+  grad.addColorStop(0.50, '#b18c61');
+  grad.addColorStop(0.72, '#94724c');
+  grad.addColorStop(0.82, '#68793c');
+  grad.addColorStop(1.0, '#4a6b30');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, S, S);
+
+  // Pebbles, soil specks, and grass tufts
+  for (let i = 0; i < 1800; i++) {
+    const x = rng() * S, y = rng() * S;
+    const rad = 1 + rng() * 3.5;
+    const isEdge = x < S * 0.24 || x > S * 0.76;
+    g.fillStyle = isEdge
+      ? (rng() > 0.4 ? 'rgba(56, 98, 34, 0.45)' : 'rgba(96, 134, 48, 0.35)')
+      : (rng() > 0.5 ? 'rgba(110, 78, 48, 0.35)' : 'rgba(210, 178, 132, 0.25)');
+    g.beginPath();
+    g.arc(x, y, rad, 0, Math.PI * 2);
+    g.fill();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(1, 10);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createStoneTexture() {
+  const S = 256;
+  const c = document.createElement('canvas'); c.width = S; c.height = S;
+  const g = c.getContext('2d');
+  g.fillStyle = '#8b8579';
+  g.fillRect(0, 0, S, S);
+  const rng = mulberry32(7721);
+  // Ashlar stone blocks with mossy waterline tint
+  for (let row = 0; row < 8; row++) {
+    const y = row * 32;
+    const off = (row % 2) * 32;
+    for (let col = -1; col < 5; col++) {
+      const x = col * 64 + off;
+      const shade = 118 + Math.floor(rng() * 36);
+      g.fillStyle = `rgb(${shade}, ${shade - 4}, ${shade - 12})`;
+      g.fillRect(x + 2, y + 2, 60, 28);
+    }
+  }
+  // Damp moss streak at bottom
+  const mg = g.createLinearGradient(0, S * 0.55, 0, S);
+  mg.addColorStop(0, 'rgba(42, 74, 38, 0)');
+  mg.addColorStop(1, 'rgba(34, 62, 32, 0.62)');
+  g.fillStyle = mg;
+  g.fillRect(0, S * 0.55, S, S * 0.45);
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+// ============================================================================
+// THREE.JS RENDERER & POST-PROCESSING (OCTOPATH HD-2D PIPELINE)
+// ============================================================================
+const renderer = new THREE.WebGLRenderer({
+  canvas: glCanvas,
+  antialias: true,
+  powerPreference: 'high-performance',
+  preserveDrawingBuffer: true,
+});
+renderer.setSize(W, H, false);
+renderer.setPixelRatio(1);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.08;
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0xd8c8a4, 0.014);
+
+const camera = new THREE.PerspectiveCamera(38, W / H, 0.2, 220);
+
+// Post-processing: RenderPass -> UnrealBloomPass -> Custom HD-2D Tilt-Shift DoF & Grade -> OutputPass
+const composer = new EffectComposer(renderer);
+composer.setSize(W, H);
+
+const renderPass = new RenderPass(scene, camera);
+composer.addPass(renderPass);
+
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(W, H), 0.34, 0.55, 0.78);
+composer.addPass(bloomPass);
+
+// Custom Octopath HD-2D Tilt-Shift Depth of Field + Vignette + Warm Filmic Grade Shader
+const HD2DPostShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uResolution: { value: new THREE.Vector2(W, H) },
+    uFocusY: { value: 0.48 },
+    uFocusBand: { value: 0.22 },
+    uBlurStrength: { value: 2.2 },
+    uWarmth: { value: 0.08 },
+    uVignette: { value: 0.32 },
+    uFade: { value: 1.0 },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform vec2 uResolution;
+    uniform float uFocusY;
+    uniform float uFocusBand;
+    uniform float uBlurStrength;
+    uniform float uWarmth;
+    uniform float uVignette;
+    uniform float uFade;
+    varying vec2 vUv;
+
+    void main() {
+      float dist = max(0.0, abs(vUv.y - uFocusY) - uFocusBand);
+      float coc = clamp(dist * 3.2, 0.0, 1.0) * uBlurStrength;
+
+      vec2 texel = 1.0 / uResolution;
+      vec3 col = texture2D(tDiffuse, vUv).rgb;
+
+      if (coc > 0.05) {
+        // 12-tap smooth bokeh disk for authentic Octopath tilt-shift miniature look
+        vec3 acc = col * 1.4;
+        float wSum = 1.4;
+        for (int i = 0; i < 12; i++) {
+          float ang = float(i) * 0.52359877;
+          vec2 off1 = vec2(cos(ang), sin(ang)) * texel * coc * 2.4;
+          vec2 off2 = vec2(cos(ang + 0.26), sin(ang + 0.26)) * texel * coc * 4.5;
+          acc += texture2D(tDiffuse, clamp(vUv + off1, 0.002, 0.998)).rgb;
+          acc += texture2D(tDiffuse, clamp(vUv + off2, 0.002, 0.998)).rgb * 0.7;
+          wSum += 1.7;
+        }
+        col = acc / wSum;
+      }
+
+      // Subtle HD-2D warmth & contrast lift
+      col.r *= (1.0 + uWarmth * 0.45);
+      col.g *= (1.0 + uWarmth * 0.15);
+      col.b *= (1.0 - uWarmth * 0.35);
+
+      // Soft cinema vignette
+      vec2 vc = vUv - 0.5;
+      float vig = 1.0 - dot(vc, vc) * uVignette * 2.2;
+      col *= clamp(vig, 0.45, 1.0);
+      col *= uFade;
+
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `,
+};
+const hd2dPass = new ShaderPass(HD2DPostShader);
+composer.addPass(hd2dPass);
+composer.addPass(new OutputPass());
+
+// ============================================================================
+// SKY DOME SHADER (Smoothly blends Drought Amber -> Konaseema Golden Sky -> Monsoon Split)
+// ============================================================================
+const skyUniforms = {
+  uTopColor: { value: new THREE.Color(0x3a6fa8) },
+  uMidColor: { value: new THREE.Color(0x9ac6d8) },
+  uBotColor: { value: new THREE.Color(0xf4d8a4) },
+  uSunDir: { value: new THREE.Vector3(-0.4, 0.35, -0.85).normalize() },
+  uSunColor: { value: new THREE.Color(0xffe4a0) },
+};
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide,
+  depthWrite: false,
+  uniforms: skyUniforms,
+  vertexShader: `
+    varying vec3 vDir;
+    void main() {
+      vDir = normalize(position);
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform vec3 uTopColor;
+    uniform vec3 uMidColor;
+    uniform vec3 uBotColor;
+    uniform vec3 uSunDir;
+    uniform vec3 uSunColor;
+    varying vec3 vDir;
+    void main() {
+      float h = clamp(vDir.y, 0.0, 1.0);
+      vec3 col = mix(uBotColor, uMidColor, smoothstep(0.0, 0.28, h));
+      col = mix(col, uTopColor, smoothstep(0.22, 0.85, h));
+      float sunAmt = max(dot(normalize(vDir), normalize(uSunDir)), 0.0);
+      col += uSunColor * pow(sunAmt, 14.0) * 0.55;
+      col += uSunColor * pow(sunAmt, 140.0) * 1.4;
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `,
+});
+const skyDome = new THREE.Mesh(new THREE.SphereGeometry(160, 32, 20), skyMat);
+scene.add(skyDome);
+
+// ============================================================================
+// 3D LIGHTING RIG (Drives both 3D world AND Ramayya's Normal-Mapped HD-2D Shader!)
+// ============================================================================
+const hemiLight = new THREE.HemisphereLight(0xbbe0ff, 0x5c4a32, 0.72);
+scene.add(hemiLight);
+
+const sunLight = new THREE.DirectionalLight(0xffe1a8, 2.35);
+sunLight.position.set(-14, 18, 12);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(2048, 2048);
+sunLight.shadow.camera.near = 2;
+sunLight.shadow.camera.far = 70;
+const sc = 22;
+sunLight.shadow.camera.left = -sc;
+sunLight.shadow.camera.right = sc;
+sunLight.shadow.camera.top = sc;
+sunLight.shadow.camera.bottom = -sc;
+sunLight.shadow.bias = -0.0005;
+scene.add(sunLight);
+
+const rimLight = new THREE.DirectionalLight(0xffb454, 0.85);
+rimLight.position.set(14, 9, -12);
+scene.add(rimLight);
+
+// ============================================================================
+// SCENE GROUP A: PARCHED DROUGHT LAND (0.0s - 3.3s) — "Year ki okka panta kastam"
+// ============================================================================
+const droughtGroup = new THREE.Group();
+scene.add(droughtGroup);
+
+const clayTex = createCrackedClayTextures();
+const droughtGroundGeo = new THREE.PlaneGeometry(70, 70, 64, 64);
+droughtGroundGeo.rotateX(-Math.PI / 2);
+// Add gentle dry earth undulations & a parched empty irrigation ditch down the middle
+const dgPos = droughtGroundGeo.attributes.position;
+for (let i = 0; i < dgPos.count; i++) {
+  const x = dgPos.getX(i), z = dgPos.getZ(i);
+  const ditch = -0.75 * Math.exp(-Math.pow((x - Math.sin(z * 0.14) * 1.6) / 2.2, 2));
+  const mound = Math.sin(x * 0.25) * Math.cos(z * 0.22) * 0.22;
+  dgPos.setY(i, ditch + mound);
+}
+droughtGroundGeo.computeVertexNormals();
+
+const droughtGround = new THREE.Mesh(
+  droughtGroundGeo,
+  new THREE.MeshStandardMaterial({
+    map: clayTex.map,
+    bumpMap: clayTex.bump,
+    bumpScale: 0.38,
+    roughness: 0.94,
+    metalness: 0.0,
+  })
+);
+droughtGround.receiveShadow = true;
+droughtGroup.add(droughtGround);
+
+// Wilted, curved dry grass / cracked straw tufts scattered naturally across parched earth
+function createDryTuftGeo() {
+  const geo = new THREE.BufferGeometry();
+  const verts = [];
+  const blades = [
+    [-0.18, 0.45, 0.08], [0.16, 0.38, -0.09], [-0.05, 0.52, -0.14], [0.09, 0.42, 0.14]
+  ];
+  for (const [lx, h, lz] of blades) {
+    const w = 0.032;
+    verts.push(
+      -w, 0, 0,   w, 0, 0,   lx * 0.5 + w * 0.5, h * 0.6, lz * 0.5,
+      -w, 0, 0,   lx * 0.5 + w * 0.5, h * 0.6, lz * 0.5,   lx * 0.5 - w * 0.5, h * 0.6, lz * 0.5,
+      lx * 0.5 - w * 0.5, h * 0.6, lz * 0.5,   lx * 0.5 + w * 0.5, h * 0.6, lz * 0.5,   lx * 1.4, h * 0.82, lz * 1.4
+    );
+  }
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+const dryStalkMat = new THREE.MeshStandardMaterial({ color: 0xa6814c, roughness: 0.94, side: THREE.DoubleSide });
+const dryStalks = new THREE.InstancedMesh(createDryTuftGeo(), dryStalkMat, 320);
+dryStalks.castShadow = true;
+const dummy = new THREE.Object3D();
+for (let i = 0; i < 320; i++) {
+  const x = (rand() - 0.5) * 26;
+  const z = (rand() - 0.5) * 30 - 2;
+  if (Math.abs(x - Math.sin(z * 0.14) * 1.6) < 2.4) {
+    dummy.scale.set(0, 0, 0);
+  } else {
+    dummy.position.set(x, -0.02, z);
+    dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+    const s = 0.6 + rand() * 0.95;
+    dummy.scale.set(s, s, s);
+  }
+  dummy.updateMatrix();
+  dryStalks.setMatrixAt(i, dummy.matrix);
+}
+droughtGroup.add(dryStalks);
+
+// Flat jagged dried clay clods & weathered stones scattered organically (no round spheres!)
+const rockGeo = new THREE.DodecahedronGeometry(0.28, 0);
+const rockMat = new THREE.MeshStandardMaterial({ color: 0xa57c4e, roughness: 0.96, flatShading: true });
+const dryRocks = new THREE.InstancedMesh(rockGeo, rockMat, 55);
+dryRocks.castShadow = true;
+dryRocks.receiveShadow = true;
+for (let i = 0; i < 55; i++) {
+  const side = rand() > 0.5 ? 1 : -1;
+  const z = (rand() - 0.5) * 28 - 2;
+  const x = Math.sin(z * 0.14) * 1.6 + side * (2.2 + rand() * 6.5);
+  dummy.position.set(x, -0.06, z);
+  dummy.rotation.set(rand() * 0.4, rand() * Math.PI * 2, rand() * 0.4);
+  dummy.scale.set(0.8 + rand() * 1.6, 0.18 + rand() * 0.22, 0.7 + rand() * 1.4);
+  dummy.updateMatrix();
+  dryRocks.setMatrixAt(i, dummy.matrix);
+}
+droughtGroup.add(dryRocks);
+
+// Iconic barren gnarled dead tree silhouette on the distant parched ridge
+function createDryTree() {
+  const t = new THREE.Group();
+  const bMat = new THREE.MeshStandardMaterial({ color: 0x563d28, roughness: 0.95 });
+  const addBranch = (x, y, z, rx, rz, len, rBot, rTop) => {
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(rTop, rBot, len, 6), bMat);
+    m.position.set(x, y, z);
+    m.rotation.set(rx, 0, rz);
+    m.castShadow = true;
+    t.add(m);
+  };
+  addBranch(0, 1.4, 0, 0.05, 0.08, 2.8, 0.24, 0.14);
+  addBranch(-0.65, 3.1, 0.1, 0.1, 0.58, 1.9, 0.13, 0.05);
+  addBranch(0.58, 2.95, -0.1, -0.1, -0.52, 1.7, 0.12, 0.04);
+  addBranch(-1.25, 3.85, 0.15, 0.05, 0.95, 1.1, 0.05, 0.02);
+  addBranch(1.15, 3.65, -0.15, -0.05, -0.88, 1.0, 0.05, 0.02);
+  t.position.set(2.4, -0.1, -7.2);
+  return t;
+}
+droughtGroup.add(createDryTree());
+
+// ============================================================================
+// SCENE GROUP B: KONASEEMA HD-2D 3D WORLD (3.1s - 15.2s)
+// Authentic Delta: Godavari Canal + Stone Sluice + Terraced Paddy + Coconut Palms + Penkutillu
+// ============================================================================
+const konaseemaGroup = new THREE.Group();
+scene.add(konaseemaGroup);
+
+const bundTex = createBundSoilTexture();
+const stoneTex = createStoneTexture();
+
+// 1. Base fertile submerged delta bed
+const bedGeo = new THREE.PlaneGeometry(110, 110);
+bedGeo.rotateX(-Math.PI / 2);
+const bedMesh = new THREE.Mesh(
+  bedGeo,
+  new THREE.MeshStandardMaterial({ color: 0x3b4d2a, roughness: 0.92 })
+);
+bedMesh.position.y = -0.52;
+bedMesh.receiveShadow = true;
+konaseemaGroup.add(bedMesh);
+
+// 2. Central Elevated Konaseema Dirt Bund (Gattu) running beside the Godavari Canal
+const bundGeo = new THREE.BoxGeometry(3.2, 0.72, 46);
+const bundMesh = new THREE.Mesh(
+  bundGeo,
+  new THREE.MeshStandardMaterial({ map: bundTex, roughness: 0.88 })
+);
+bundMesh.position.set(0.0, -0.06, -4);
+bundMesh.receiveShadow = true;
+bundMesh.castShadow = true;
+konaseemaGroup.add(bundMesh);
+
+// Cross-bunds dividing terraced paddy plots (authentic rectangular Konaseema madulu!)
+const crossBundMat = new THREE.MeshStandardMaterial({ color: 0x5c7238, roughness: 0.92 });
+for (const zb of [-16, -8, 0, 8]) {
+  const cbL = new THREE.Mesh(new THREE.BoxGeometry(16, 0.34, 0.55), crossBundMat);
+  cbL.position.set(-10.5, -0.22, zb);
+  cbL.receiveShadow = true;
+  konaseemaGroup.add(cbL);
+
+  const cbR = new THREE.Mesh(new THREE.BoxGeometry(16, 0.34, 0.55), crossBundMat);
+  cbR.position.set(11.8, -0.22, zb);
+  cbR.receiveShadow = true;
+  konaseemaGroup.add(cbR);
+}
+
+// 3. Godavari Irrigation Canal (Right alongside the bund at x = 3.4, with stone embankments!)
+const bankL = new THREE.Mesh(
+  new THREE.BoxGeometry(0.55, 0.75, 52),
+  new THREE.MeshStandardMaterial({ map: stoneTex, roughness: 0.85 })
+);
+bankL.position.set(1.82, -0.05, -4);
+bankL.receiveShadow = true;
+bankL.castShadow = true;
+konaseemaGroup.add(bankL);
+
+const bankR = new THREE.Mesh(
+  new THREE.BoxGeometry(0.55, 0.75, 52),
+  new THREE.MeshStandardMaterial({ map: stoneTex, roughness: 0.85 })
+);
+bankR.position.set(5.45, -0.05, -4);
+bankR.receiveShadow = true;
+bankR.castShadow = true;
+konaseemaGroup.add(bankR);
+
+// Custom GLSL Animated Godavari Canal Water (rushing ripples, sun sparkle, bank foam)
+const waterUniforms = {
+  uTime: { value: 0 },
+  uDeepColor: { value: new THREE.Color(0x165e78) },
+  uShallowColor: { value: new THREE.Color(0x3ba8b8) },
+  uSunDir: { value: new THREE.Vector3(-0.5, 0.65, 0.5).normalize() },
+  uSunColor: { value: new THREE.Color(0xfff0c0) },
+};
+const canalWaterMat = new THREE.ShaderMaterial({
+  uniforms: waterUniforms,
+  transparent: true,
+  vertexShader: `
+    uniform float uTime;
+    varying vec2 vUv;
+    varying vec3 vWorldPos;
+    void main() {
+      vUv = uv;
+      vec3 p = position;
+      p.y += sin(p.z * 2.2 - uTime * 3.8 + p.x * 1.5) * 0.035;
+      vec4 wp = modelMatrix * vec4(p, 1.0);
+      vWorldPos = wp.xyz;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `,
+  fragmentShader: `
+    uniform float uTime;
+    uniform vec3 uDeepColor;
+    uniform vec3 uShallowColor;
+    uniform vec3 uSunDir;
+    uniform vec3 uSunColor;
+    varying vec2 vUv;
+    varying vec3 vWorldPos;
+
+    float wave(vec2 p) {
+      return sin(p.x * 4.2 + p.y * 2.5 - uTime * 4.2) * 0.5
+           + sin(p.x * 7.8 - p.y * 5.2 - uTime * 5.6) * 0.3
+           + cos(p.x * 12.0 + p.y * 8.0 - uTime * 6.5) * 0.2;
+    }
+
+    void main() {
+      vec2 p = vWorldPos.xz * 0.65;
+      float w = wave(p);
+      float w2 = wave(p + vec2(0.08, 0.08));
+      vec3 n = normalize(vec3((w - w2) * 1.4, 1.0, (w - w2) * 1.8));
+      vec3 v = normalize(cameraPosition - vWorldPos);
+      float fres = pow(1.0 - max(dot(n, v), 0.0), 3.0);
+
+      vec3 col = mix(uDeepColor, uShallowColor, 0.45 + w * 0.22 + fres * 0.45);
+
+      // Sun specular sparkle on flowing canal water
+      vec3 h = normalize(normalize(uSunDir) + v);
+      float spec = pow(max(dot(n, h), 0.0), 64.0);
+      col += uSunColor * spec * 1.65;
+
+      // Subtle white foam lines near the stone banks & downstream flow streaks
+      float edgeDist = min(vUv.x, 1.0 - vUv.x);
+      float foam = smoothstep(0.16, 0.02, edgeDist) * (0.5 + 0.5 * sin(vWorldPos.z * 5.0 - uTime * 6.5));
+      float streak = smoothstep(0.75, 0.96, sin(vUv.x * 18.0 + w * 1.6) * sin(vWorldPos.z * 1.8 - uTime * 5.2));
+      col = mix(col, vec3(0.92, 0.97, 0.98), clamp(foam * 0.55 + streak * 0.25, 0.0, 0.75));
+
+      gl_FragColor = vec4(col, 0.92);
+    }
+  `,
+});
+
+const canalWaterGeo = new THREE.PlaneGeometry(3.25, 52, 24, 96);
+canalWaterGeo.rotateX(-Math.PI / 2);
+const canalWater = new THREE.Mesh(canalWaterGeo, canalWaterMat);
+canalWater.position.set(3.64, -0.14, -4);
+konaseemaGroup.add(canalWater);
+
+// Shallow reflective paddy water sheet across both left & right terraced fields
+const paddyWaterMat = new THREE.MeshStandardMaterial({
+  color: 0x3b6872,
+  roughness: 0.14,
+  metalness: 0.28,
+  transparent: true,
+  opacity: 0.78,
+});
+const paddyWaterL = new THREE.Mesh(new THREE.PlaneGeometry(24, 48).rotateX(-Math.PI / 2), paddyWaterMat);
+paddyWaterL.position.set(-13.8, -0.34, -4);
+paddyWaterL.receiveShadow = true;
+konaseemaGroup.add(paddyWaterL);
+
+const paddyWaterR = new THREE.Mesh(new THREE.PlaneGeometry(24, 48).rotateX(-Math.PI / 2), paddyWaterMat);
+paddyWaterR.position.set(17.8, -0.34, -4);
+paddyWaterR.receiveShadow = true;
+konaseemaGroup.add(paddyWaterR);
+
+// 4. Stone & Concrete Godavari Canal Sluice Gate / Bridge (Authentic Konaseema Irrigation Landmark!)
+function buildSluiceGate() {
+  const g = new THREE.Group();
+  const sMat = new THREE.MeshStandardMaterial({ map: stoneTex, roughness: 0.85 });
+  const ironMat = new THREE.MeshStandardMaterial({ color: 0x2c353d, roughness: 0.55, metalness: 0.65 });
+
+  // 3 stone piers spanning the canal
+  for (const px of [-1.75, 0.0, 1.75]) {
+    const pier = new THREE.Mesh(new THREE.BoxGeometry(0.62, 2.2, 1.45), sMat);
+    pier.position.set(px, 0.6, 0);
+    pier.castShadow = true;
+    pier.receiveShadow = true;
+    g.add(pier);
+  }
+  // Top concrete walkway beam
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.35, 1.65), sMat);
+  deck.position.set(0, 1.72, 0);
+  deck.castShadow = true;
+  deck.receiveShadow = true;
+  g.add(deck);
+
+  // Iron sluice gates + hoist wheels
+  for (const gx of [-0.88, 0.88]) {
+    const gate = new THREE.Mesh(new THREE.BoxGeometry(1.18, 1.05, 0.14), ironMat);
+    gate.position.set(gx, 0.62, 0);
+    gate.castShadow = true;
+    g.add(gate);
+
+    const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 1.35, 8), ironMat);
+    rod.position.set(gx, 1.95, 0);
+    g.add(rod);
+
+    const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.04, 8, 16), ironMat);
+    wheel.position.set(gx, 2.55, 0);
+    g.add(wheel);
+  }
+
+  g.position.set(3.64, -0.1, -12.5);
+  return g;
+}
+konaseemaGroup.add(buildSluiceGate());
+
+// 5. Instanced 3D Wind-Swaying Paddy Fields (Thousands of blades! Left = Tholakari Emerald, Right = Dalwa Gold!)
+function createPaddyField(xMin, xMax, zMin, zMax, count, isGolden) {
+  // Custom tufted 3-blade rice clump geometry
+  const geo = new THREE.BufferGeometry();
+  const verts = [];
+  const uvs = [];
+  const blades = [
+    { ox: -0.06, oz: 0.0, leanX: -0.16, leanZ: 0.04, h: 0.95 },
+    { ox: 0.0,   oz: 0.04, leanX: 0.02, leanZ: 0.12, h: 1.12 },
+    { ox: 0.06,  oz: -0.02, leanX: 0.16, leanZ: -0.06, h: 0.90 },
+  ];
+  for (const b of blades) {
+    const w = 0.055;
+    const x0 = b.ox, z0 = b.oz;
+    const xm = x0 + b.leanX * 0.45, zm = z0 + b.leanZ * 0.45, ym = b.h * 0.55;
+    const xt = x0 + b.leanX, zt = z0 + b.leanZ, yt = b.h;
+    // Lower quad (2 tris)
+    verts.push(
+      x0 - w, 0, z0,   x0 + w, 0, z0,   xm + w * 0.65, ym, zm,
+      x0 - w, 0, z0,   xm + w * 0.65, ym, zm,   xm - w * 0.65, ym, zm,
+      // Upper tapered tip
+      xm - w * 0.65, ym, zm,   xm + w * 0.65, ym, zm,   xt, yt, zt
+    );
+    uvs.push(
+      0, 0,  1, 0,  1, 0.55,
+      0, 0,  1, 0.55,  0, 0.55,
+      0, 0.55,  1, 0.55,  0.5, 1.0
+    );
+  }
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.computeVertexNormals();
+
+  const uTime = { value: 0 };
+  const uGoldMix = { value: isGolden ? 1.0 : 0.0 };
+
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.72,
+    side: THREE.DoubleSide,
+  });
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = uTime;
+    shader.uniforms.uGoldMix = uGoldMix;
+    shader.vertexShader = `
+      uniform float uTime;
+      varying float vBladeH;
+      varying float vPatchNoise;
+    ` + shader.vertexShader;
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      `
+      #include <begin_vertex>
+      vBladeH = uv.y;
+      vec4 instW = instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+      vPatchNoise = sin(instW.x * 0.45 + instW.z * 0.35) * 0.5 + 0.5;
+      float sway = sin(uTime * 2.4 + instW.x * 0.7 + instW.z * 0.55) * 0.16 * uv.y * uv.y;
+      transformed.x += sway;
+      transformed.z += sway * 0.55;
+      `
+    );
+    shader.fragmentShader = `
+      uniform float uGoldMix;
+      varying float vBladeH;
+      varying float vPatchNoise;
+    ` + shader.fragmentShader;
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <color_fragment>',
+      `
+      #include <color_fragment>
+      vec3 greenBase = vec3(0.11, 0.30, 0.08);
+      vec3 greenTip  = mix(vec3(0.32, 0.68, 0.16), vec3(0.46, 0.78, 0.22), vPatchNoise);
+      vec3 goldBase  = vec3(0.36, 0.34, 0.10);
+      vec3 goldTip   = mix(vec3(0.88, 0.66, 0.14), vec3(0.98, 0.80, 0.28), vPatchNoise);
+      vec3 gCol = mix(greenBase, greenTip, smoothstep(0.0, 0.95, vBladeH));
+      vec3 yCol = mix(goldBase, goldTip, smoothstep(0.0, 0.92, vBladeH));
+      diffuseColor.rgb *= mix(gCol, yCol, uGoldMix);
+      `
+    );
+  };
+
+  const mesh = new THREE.InstancedMesh(geo, mat, count);
+  mesh.receiveShadow = true;
+
+  for (let i = 0; i < count; i++) {
+    const x = lerp(xMin, xMax, rand());
+    const z = lerp(zMin, zMax, rand());
+    // Skip cross-bund strips so paddy sits cleanly inside each madu plot
+    if (Math.abs(z + 16) < 0.45 || Math.abs(z + 8) < 0.45 || Math.abs(z) < 0.45 || Math.abs(z - 8) < 0.45) {
+      dummy.scale.set(0, 0, 0);
+    } else {
+      dummy.position.set(x, -0.36, z);
+      dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+      const s = 0.78 + rand() * 0.48;
+      dummy.scale.set(s, s * (0.85 + rand() * 0.35), s);
+    }
+    dummy.updateMatrix();
+    mesh.setMatrixAt(i, dummy.matrix);
+  }
+  konaseemaGroup.add(mesh);
+  return { mesh, uTime, uGoldMix };
+}
+
+const paddyLeft = createPaddyField(-15.5, -2.0, -22, 12, 3400, false);   // Tholakari Emerald
+const paddyRight = createPaddyField(6.2, 19.5, -22, 12, 3400, true);    // Dalwa Golden
+
+// 6. Authentic Curved 3D Konaseema Coconut Palms (Ringed trunks + arched fronds + coconuts!)
+function createCoconutPalm(height = 7.2, curveAmt = 1.1, curveAngle = 0) {
+  const palm = new THREE.Group();
+  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x765b44, roughness: 0.92 });
+  const frondMat = new THREE.MeshStandardMaterial({ color: 0x3b7a2a, roughness: 0.68, side: THREE.DoubleSide });
+  const cocoMat = new THREE.MeshStandardMaterial({ color: 0x5c8028, roughness: 0.55 });
+
+  // Segmented curved ringed trunk
+  const segs = 12;
+  let px = 0, py = 0, pz = 0;
+  for (let i = 0; i < segs; i++) {
+    const t0 = i / segs, t1 = (i + 1) / segs;
+    const rBot = lerp(0.28, 0.13, t0);
+    const rTop = lerp(0.28, 0.13, t1);
+    const segH = height / segs;
+    const dx = Math.cos(curveAngle) * curveAmt * (t1 * t1 - t0 * t0);
+    const dz = Math.sin(curveAngle) * curveAmt * (t1 * t1 - t0 * t0);
+    const segGeo = new THREE.CylinderGeometry(rTop, rBot, segH * 1.08, 7);
+    const seg = new THREE.Mesh(segGeo, trunkMat);
+    seg.position.set(px + dx * 0.5, py + segH * 0.5, pz + dz * 0.5);
+    seg.rotation.z = -Math.atan2(dx, segH);
+    seg.rotation.x = Math.atan2(dz, segH);
+    seg.castShadow = true;
+    seg.receiveShadow = true;
+    palm.add(seg);
+    px += dx; py += segH; pz += dz;
+  }
+
+  // Crown group at top of trunk
+  const crown = new THREE.Group();
+  crown.position.set(px, py, pz);
+  palm.add(crown);
+
+  // Cluster of green Konaseema coconuts under the fronds
+  for (let c = 0; c < 6; c++) {
+    const a = (c / 6) * Math.PI * 2;
+    const coco = new THREE.Mesh(new THREE.SphereGeometry(0.16, 7, 6), cocoMat);
+    coco.scale.set(1, 1.2, 1);
+    coco.position.set(Math.cos(a) * 0.24, -0.18 - (c % 2) * 0.1, Math.sin(a) * 0.24);
+    crown.add(coco);
+  }
+
+  // 11 Arched drooping coconut fronds with multi-segment curved blades
+  const numFronds = 11;
+  for (let f = 0; f < numFronds; f++) {
+    const az = (f / numFronds) * Math.PI * 2 + (rand() - 0.5) * 0.25;
+    const pitch = f % 2 === 0 ? 0.35 : 0.08;
+    const frondLen = 2.6 + rand() * 0.7;
+
+    const fg = new THREE.BufferGeometry();
+    const fv = [];
+    const steps = 6;
+    for (let s = 0; s < steps; s++) {
+      const u0 = s / steps, u1 = (s + 1) / steps;
+      const z0 = u0 * frondLen, z1 = u1 * frondLen;
+      const y0 = Math.sin(u0 * Math.PI * 0.85) * 0.75 - u0 * u0 * 1.15;
+      const y1 = Math.sin(u1 * Math.PI * 0.85) * 0.75 - u1 * u1 * 1.15;
+      const w0 = Math.sin(u0 * Math.PI) * 0.55 + 0.05;
+      const w1 = Math.sin(u1 * Math.PI) * 0.55 + 0.02;
+      const droop0 = -w0 * 0.38, droop1 = -w1 * 0.38;
+      // Left & right V-folded frond wings
+      fv.push(
+        0, y0, z0,  -w0, y0 + droop0, z0,  -w1, y1 + droop1, z1,
+        0, y0, z0,  -w1, y1 + droop1, z1,   0, y1, z1,
+        0, y0, z0,   w1, y1 + droop1, z1,   w0, y0 + droop0, z0,
+        0, y0, z0,   0, y1, z1,             w1, y1 + droop1, z1
+      );
+    }
+    fg.setAttribute('position', new THREE.Float32BufferAttribute(fv, 3));
+    fg.computeVertexNormals();
+    const fMesh = new THREE.Mesh(fg, frondMat);
+    fMesh.rotation.y = az;
+    fMesh.rotation.x = -pitch;
+    fMesh.castShadow = true;
+    crown.add(fMesh);
+  }
+  palm.userData.crown = crown;
+  palm.userData.phase = rand() * Math.PI * 2;
+  return palm;
+}
+
+const palms = [];
+const palmCoords = [
+  [-2.6, -3.5, 6.8, 1.2, 2.5],
+  [-3.8, -11.0, 7.6, 1.4, 1.8],
+  [-7.5, -16.5, 8.2, 1.1, 0.9],
+  [-12.0, -9.0, 7.4, 1.3, 2.2],
+  [6.4, -2.5, 6.6, 1.1, -0.4],
+  [6.8, -10.5, 7.8, 1.5, -0.8],
+  [10.2, -16.8, 8.4, 1.2, 0.4],
+  [14.0, -7.5, 7.2, 1.1, -1.2],
+  [-1.8, -19.5, 8.6, 1.0, 2.0],
+  [6.2, -19.0, 8.0, 1.3, -0.6],
+  // Foreground bokeh framing palms
+  [-4.4, 6.2, 6.4, 1.3, 2.9],
+  [7.2, 5.8, 6.5, 1.2, -0.3],
+];
+for (const [x, z, h, c, a] of palmCoords) {
+  const p = createCoconutPalm(h, c, a);
+  p.position.set(x, -0.1, z);
+  konaseemaGroup.add(p);
+  palms.push(p);
+}
+
+// 7. Traditional Konaseema Village Houses (Penkutillu — Terracotta Pitched Roof + Limewashed Walls + Warm Glow)
+function createPenkutillu(x, z, rotY = 0) {
+  const house = new THREE.Group();
+  const wallMat = new THREE.MeshStandardMaterial({ color: 0xf0e4c8, roughness: 0.88 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0xa8442a, roughness: 0.78 });
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0x56361c, roughness: 0.85 });
+  const glowMat = new THREE.MeshBasicMaterial({ color: 0xffc864 });
+
+  const base = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.8, 2.6), wallMat);
+  base.position.y = 0.9;
+  base.castShadow = true;
+  base.receiveShadow = true;
+  house.add(base);
+
+  // Pitched terracotta hip roof
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(2.65, 1.55, 4), roofMat);
+  roof.rotation.y = Math.PI / 4;
+  roof.scale.set(1.18, 1, 0.95);
+  roof.position.y = 2.48;
+  roof.castShadow = true;
+  house.add(roof);
+
+  // Warm glowing doorway & wooden veranda pillars
+  const door = new THREE.Mesh(new THREE.PlaneGeometry(0.68, 1.15), glowMat);
+  door.position.set(0, 0.65, 1.32);
+  house.add(door);
+
+  for (const px of [-1.4, -0.5, 0.5, 1.4]) {
+    const pil = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 1.75, 6), woodMat);
+    pil.position.set(px, 0.88, 1.55);
+    house.add(pil);
+  }
+  house.position.set(x, -0.18, z);
+  house.rotation.y = rotY;
+  return house;
+}
+konaseemaGroup.add(createPenkutillu(-10.5, -18.5, 0.35));
+konaseemaGroup.add(createPenkutillu(-5.8, -21.2, 0.18));
+konaseemaGroup.add(createPenkutillu(12.2, -19.2, -0.32));
+
+// ============================================================================
+// APPROVED HD-2D CHARACTER: RAMAYYA (Sprite Sheet + Custom Tangent Normal Map!)
+// Real 3D Directional Key Light Wrap + Rim Light + Real 3D Ground Cast Shadow!
+// ============================================================================
+const texLoader = new THREE.TextureLoader();
+
+function loadTex(url, isColor) {
+  return new Promise((res, rej) => {
+    texLoader.load(url, (t) => {
+      t.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+      t.minFilter = THREE.LinearMipmapLinearFilter;
+      t.magFilter = THREE.LinearFilter;
+      res(t);
+    }, undefined, rej);
+  });
+}
+
+function createHD2DCharacter(albedoTex, normalTex, cellCol = 0, cellRow = 0, heightMeters = 2.35) {
+  // 4x2 grid in 2048x1024 sprite sheet; UV v=1 is top row (cellRow=0 -> offsetY=0.5, cellRow=1 -> offsetY=0.0)
+  const uvOff = new THREE.Vector2(cellCol * 0.25, (1 - cellRow) * 0.5);
+  const uvScale = new THREE.Vector2(0.25, 0.5);
+
+  const uniforms = {
+    uAlbedo: { value: albedoTex },
+    uNormal: { value: normalTex },
+    uUvOffset: { value: uvOff },
+    uUvScale: { value: uvScale },
+    uLightDir: { value: new THREE.Vector3(-0.5, 0.65, 0.55).normalize() },
+    uLightColor: { value: new THREE.Color(0xffe4b0) },
+    uAmbientColor: { value: new THREE.Color(0x4b586a) },
+    uRimDir: { value: new THREE.Vector3(0.75, 0.45, 0.2).normalize() },
+    uRimColor: { value: new THREE.Color(0xffb44c) },
+    uRimStrength: { value: 0.72 },
+    uFogColor: { value: new THREE.Color(0xd8c8a4) },
+    uFogDensity: { value: 0.014 },
+  };
+
+  const mat = new THREE.ShaderMaterial({
+    uniforms,
+    transparent: false,
+    alphaTest: 0.45,
+    side: THREE.DoubleSide,
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      void main() {
+        vUv = uv;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D uAlbedo;
+      uniform sampler2D uNormal;
+      uniform vec2 uUvOffset;
+      uniform vec2 uUvScale;
+      uniform vec3 uLightDir;
+      uniform vec3 uLightColor;
+      uniform vec3 uAmbientColor;
+      uniform vec3 uRimDir;
+      uniform vec3 uRimColor;
+      uniform float uRimStrength;
+      uniform vec3 uFogColor;
+      uniform float uFogDensity;
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+
+      void main() {
+        vec2 suv = vUv * uUvScale + uUvOffset;
+        vec4 tex = texture2D(uAlbedo, suv);
+        if (tex.a < 0.45) discard;
+
+        // Sample custom tangent-space normal map (Y-up Unity URP convention)
+        vec3 n = texture2D(uNormal, suv).rgb * 2.0 - 1.0;
+        n = normalize(n);
+
+        // Half-Lambert wrapped 3D directional lighting (Octopath HD-2D warmth)
+        vec3 ld = normalize(uLightDir);
+        float ndotl = dot(n, ld);
+        float wrapDiff = pow(clamp(ndotl * 0.62 + 0.38, 0.0, 1.0), 1.3);
+
+        // Subtle Blinn-Phong specular catch on brow/cloth/gold paddy
+        vec3 viewDir = vec3(0.0, 0.0, 1.0);
+        vec3 halfV = normalize(ld + viewDir);
+        float spec = pow(max(dot(n, halfV), 0.0), 24.0) * 0.14;
+
+        // 3D Silhouette Rim Light wrapping the normal-mapped edges!
+        float fres = pow(1.0 - clamp(n.z, 0.0, 1.0), 2.1);
+        float rimMask = clamp(dot(n, normalize(uRimDir)) * 0.5 + 0.5, 0.0, 1.0);
+        vec3 rim = uRimColor * fres * rimMask * uRimStrength;
+
+        vec3 lit = tex.rgb * (uAmbientColor + uLightColor * wrapDiff * 1.12) + uLightColor * spec + rim;
+
+        // Match scene exponential atmospheric fog
+        float fogDist = length(cameraPosition - vWorldPos);
+        float fogFactor = 1.0 - exp(-pow(fogDist * uFogDensity, 2.0));
+        lit = mix(lit, uFogColor, clamp(fogFactor, 0.0, 0.85));
+
+        gl_FragColor = vec4(lit, 1.0);
+      }
+    `,
+  });
+
+  // Custom depth material so the 2D character casts a REAL silhouette-shaped 3D shadow on the bund!
+  const depthMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uAlbedo: { value: albedoTex },
+      uUvOffset: { value: uvOff },
+      uUvScale: { value: uvScale },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      #include <packing>
+      uniform sampler2D uAlbedo;
+      uniform vec2 uUvOffset;
+      uniform vec2 uUvScale;
+      varying vec2 vUv;
+      void main() {
+        vec2 suv = vUv * uUvScale + uUvOffset;
+        if (texture2D(uAlbedo, suv).a < 0.45) discard;
+        gl_FragColor = packDepthToRGBA(gl_FragCoord.z);
+      }
+    `,
+  });
+
+  const geo = new THREE.PlaneGeometry(heightMeters, heightMeters);
+  geo.translate(0, heightMeters * 0.46, 0); // Pivot at bottom-center feet!
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.castShadow = true;
+  mesh.customDepthMaterial = depthMat;
+  mesh.userData = {
+    uniforms,
+    depthUniforms: depthMat.uniforms,
+    setCell(c, r) {
+      uvOff.set(c * 0.25, (1 - r) * 0.5);
+    },
+  };
+  return mesh;
+}
+
+// ============================================================================
+// VOLUMETRIC GOD-RAYS, GOLDEN POLLEN MOTES & THOLAKARI RAIN STREAKS
+// ============================================================================
+const rayMat = new THREE.ShaderMaterial({
+  transparent: true,
+  depthWrite: false,
+  blending: THREE.AdditiveBlending,
+  side: THREE.DoubleSide,
+  uniforms: {
+    uColor: { value: new THREE.Color(0xffdfa0) },
+    uOpacity: { value: 0.14 },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform vec3 uColor;
+    uniform float uOpacity;
+    varying vec2 vUv;
+    void main() {
+      float edgeX = sin(vUv.x * 3.14159);
+      float fadeY = smoothstep(0.0, 0.35, vUv.y) * smoothstep(1.0, 0.15, vUv.y);
+      gl_FragColor = vec4(uColor, edgeX * edgeX * fadeY * uOpacity);
+    }
+  `,
+});
+
+const godRays = new THREE.Group();
+for (let i = 0; i < 6; i++) {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(2.6 + i * 0.35, 16), rayMat);
+  m.position.set(-7 + i * 3.2, 6.2, -7 - (i % 3) * 3.5);
+  m.rotation.z = -0.38;
+  m.rotation.y = 0.25;
+  godRays.add(m);
+}
+konaseemaGroup.add(godRays);
+
+// Floating atmospheric pollen / dust motes
+const moteCount = 260;
+const motePos = new Float32Array(moteCount * 3);
+for (let i = 0; i < moteCount; i++) {
+  motePos[i * 3] = (rand() - 0.5) * 24;
+  motePos[i * 3 + 1] = 0.3 + rand() * 7.5;
+  motePos[i * 3 + 2] = (rand() - 0.5) * 26 - 3;
+}
+// Soft glowing circular bokeh texture for pollen/firefly motes (no hard squares!)
+function createBokehDotTexture() {
+  const c = document.createElement('canvas'); c.width = 64; c.height = 64;
+  const g = c.getContext('2d');
+  const rg = g.createRadialGradient(32, 32, 2, 32, 32, 30);
+  rg.addColorStop(0.0, 'rgba(255, 248, 210, 1.0)');
+  rg.addColorStop(0.45, 'rgba(255, 224, 140, 0.65)');
+  rg.addColorStop(1.0, 'rgba(255, 210, 100, 0.0)');
+  g.fillStyle = rg;
+  g.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+}
+
+const moteGeo = new THREE.BufferGeometry();
+moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
+const moteMat = new THREE.PointsMaterial({
+  map: createBokehDotTexture(),
+  color: 0xffe8a8,
+  size: 0.24,
+  transparent: true,
+  opacity: 0.78,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+});
+const motes = new THREE.Points(moteGeo, moteMat);
+scene.add(motes);
+
+// Tholakari Monsoon 3D Rain Streaks (over the Left Bank during Shot 4!)
+const rainCount = 340;
+const rainVerts = new Float32Array(rainCount * 6);
+const rainSeeds = [];
+for (let i = 0; i < rainCount; i++) {
+  rainSeeds.push({
+    x: -14.5 + rand() * 14.0,
+    y: rand() * 12.0,
+    z: -18 + rand() * 24.0,
+    speed: 12 + rand() * 6,
+  });
+}
+const rainGeo = new THREE.BufferGeometry();
+rainGeo.setAttribute('position', new THREE.BufferAttribute(rainVerts, 3));
+const rainMat = new THREE.LineBasicMaterial({
+  color: 0xbce4ff,
+  transparent: true,
+  opacity: 0.0,
+});
+const rainLines = new THREE.LineSegments(rainGeo, rainMat);
+konaseemaGroup.add(rainLines);
+
+// ============================================================================
+// HUD LAYER: WORD-SYNCED CAPTIONS & DIEGETIC HD-2D SCENE BADGES
+// ============================================================================
+let WORDS = [];
+const KEY_WORDS = new Set(['Konaseema', 'Tholakari', 'Dalwa', 'Godavari', 'rendu', 'pantalu', 'vari', 'Okkate', 'bhoomi', 'secret']);
+
+function drawPillBadge(ctx, text, subtext, x, y, alpha, accent = '#ffb84d') {
+  if (alpha <= 0.01) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.font = '800 34px "Segoe UI", sans-serif';
+  const tw = ctx.measureText(text).width;
+  const bw = Math.max(tw + 64, 240);
+  const bh = subtext ? 88 : 62;
+
+  ctx.fillStyle = 'rgba(14, 19, 27, 0.78)';
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.roundRect(x - bw / 2, y - bh / 2, bw, bh, 14);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#fbf5e6';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, x, subtext ? y - 14 : y + 1);
+
+  if (subtext) {
+    ctx.font = '600 20px "Segoe UI", sans-serif';
+    ctx.fillStyle = accent;
+    ctx.fillText(subtext, x, y + 20);
+  }
+  ctx.restore();
+}
+
+function drawCaptions(t) {
+  hudCtx.clearRect(0, 0, W, H);
+
+  // Subtle top filmic header / season indicator
+  if (t >= 0.25 && t < 3.05) {
+    const a = smoothstep(0.25, 0.65, t) * (1 - smoothstep(2.65, 3.05, t));
+    drawPillBadge(hudCtx, 'OTHER REGIONS', 'STRUGGLE FOR EVEN 1 CROP / YEAR', W * 0.5, 290, a, '#e08b46');
+  } else if (t >= 3.55 && t < 6.85) {
+    const a = smoothstep(3.55, 4.0, t) * (1 - smoothstep(6.4, 6.85, t));
+    drawPillBadge(hudCtx, 'KONASEEMA DELTA', 'SAME LAND • 2 HUGE PADDY CROPS', W * 0.5, 280, a, '#f5c249');
+  } else if (t >= 7.25 && t < 10.45) {
+    const a = smoothstep(7.25, 7.7, t) * (1 - smoothstep(9.95, 10.45, t));
+    drawPillBadge(hudCtx, 'OKKATE BHOOMI → 2× HARVEST', 'HOW DOES ONE FIELD DO THIS TWICE?', W * 0.5, 280, a, '#78d474');
+  } else if (t >= 11.40) {
+    const aT = smoothstep(13.15, 13.55, t);
+    const aD = smoothstep(14.25, 14.65, t);
+    drawPillBadge(hudCtx, 'THOLAKARI', 'MONSOON CROP • JUN–DEC', W * 0.28, 340, aT, '#69c8ff');
+    drawPillBadge(hudCtx, 'DALWA', 'GOLDEN CROP • JAN–MAY', W * 0.72, 340, aD, '#ffc94a');
+  }
+
+  // Word-synced 2-4 word crisp captions in lower third (safe for 9:16 Reels UI)
+  if (!WORDS.length) return;
+  // Find active word index
+  let activeIdx = -1;
+  for (let i = 0; i < WORDS.length; i++) {
+    if (t >= WORDS[i].s && t <= WORDS[i].e + 0.28) {
+      activeIdx = i;
+    }
+  }
+  if (activeIdx < 0) return;
+
+  // Group into chunks of 3 words within the same line
+  const lineId = WORDS[activeIdx].line;
+  const lineWords = WORDS.filter(w => w.line === lineId);
+  const localIdx = lineWords.findIndex(w => w === WORDS[activeIdx]);
+  const chunkStart = Math.floor(localIdx / 3) * 3;
+  const chunk = lineWords.slice(chunkStart, chunkStart + 3);
+
+  hudCtx.save();
+  let fontSize = 54;
+  hudCtx.font = `800 ${fontSize}px "Segoe UI", sans-serif`;
+  hudCtx.textBaseline = 'middle';
+
+  const gap = 24;
+  let widths = chunk.map(c => hudCtx.measureText(c.w).width);
+  let totalW = widths.reduce((a, b) => a + b, 0) + gap * (chunk.length - 1);
+  if (totalW > 860) {
+    fontSize = Math.floor(fontSize * (860 / totalW));
+    hudCtx.font = `800 ${fontSize}px "Segoe UI", sans-serif`;
+    widths = chunk.map(c => hudCtx.measureText(c.w).width);
+    totalW = widths.reduce((a, b) => a + b, 0) + gap * (chunk.length - 1);
+  }
+
+  // Soft dark pill backing for high contrast over bright paddy
+  const cy = H - 355;
+  hudCtx.fillStyle = 'rgba(10, 14, 20, 0.58)';
+  hudCtx.beginPath();
+  hudCtx.roundRect(W / 2 - totalW / 2 - 34, cy - 48, totalW + 68, 96, 22);
+  hudCtx.fill();
+
+  let curX = W / 2 - totalW / 2;
+  for (let i = 0; i < chunk.length; i++) {
+    const item = chunk[i];
+    const clean = item.w.replace(/[.,:?]/g, '');
+    const isCurrent = item === WORDS[activeIdx];
+    const isKey = KEY_WORDS.has(clean);
+    const cxWord = curX + widths[i] / 2;
+
+    hudCtx.save();
+    hudCtx.translate(cxWord, cy);
+    if (isCurrent) hudCtx.scale(1.08, 1.08);
+    hudCtx.textAlign = 'center';
+    hudCtx.lineWidth = 8;
+    hudCtx.strokeStyle = 'rgba(12, 10, 8, 0.92)';
+    hudCtx.strokeText(item.w, 0, 0);
+    hudCtx.fillStyle = isKey ? '#ffc442' : (isCurrent ? '#ffffff' : '#dce3ec');
+    hudCtx.fillText(item.w, 0, 0);
+    hudCtx.restore();
+
+    curX += widths[i] + gap;
+  }
+  hudCtx.restore();
+}
+
+// ============================================================================
+// MAIN TIMELINE & CHARACTER INITIALIZATION
+// ============================================================================
+let ramayyaMain, ramayyaTholakari, ramayyaDalwa;
+
+async function boot() {
+  try {
+    const [albedoTex, normalTex, wordsResp] = await Promise.all([
+      loadTex('/unity_hd2d_character_sheet/ramayya_sprite_sheet.png', true),
+      loadTex('/unity_hd2d_character_sheet/ramayya_sprite_sheet_normal.png', false),
+      fetch('/reel/data/words.json').then(r => r.json()),
+    ]);
+    WORDS = wordsResp.filter(w => w.s <= DURATION + 0.2);
+
+    // Hero Ramayya on the central Konaseema Bund (Shots 2 & 3)
+    ramayyaMain = createHD2DCharacter(albedoTex, normalTex, 0, 0, 2.55);
+    ramayyaMain.position.set(0.0, 0.30, 0.6);
+    konaseemaGroup.add(ramayyaMain);
+
+    // Tholakari Monsoon Ramayya wading in Left Emerald Paddy (Shot 4 — framed clearly inside 9:16!)
+    ramayyaTholakari = createHD2DCharacter(albedoTex, normalTex, 1, 0, 2.65);
+    ramayyaTholakari.position.set(-1.35, -0.18, -1.8);
+    ramayyaTholakari.visible = false;
+    konaseemaGroup.add(ramayyaTholakari);
+
+    // Dalwa Golden Harvest Ramayya in Right Golden Paddy (Shot 4 — framed clearly inside 9:16!)
+    ramayyaDalwa = createHD2DCharacter(albedoTex, normalTex, 1, 1, 2.65);
+    ramayyaDalwa.position.set(6.55, -0.18, -1.8);
+    ramayyaDalwa.visible = false;
+    konaseemaGroup.add(ramayyaDalwa);
+
+    window.OP.ready = true;
+    drawAt(0.0);
+  } catch (err) {
+    window.OP.bootError = String(err && err.stack ? err.stack : err);
+    console.error(err);
+  }
+}
+
+// ============================================================================
+// FRAME-EXACT DETERMINISTIC RENDER FUNCTION: drawAt(t)
+// ============================================================================
+function drawAt(t) {
+  t = clamp(t, 0, DURATION);
+
+  // Animate water, paddy wind waves, palm frond sway, dust motes
+  waterUniforms.uTime.value = t;
+  paddyLeft.uTime.value = t;
+  paddyRight.uTime.value = t;
+
+  for (const p of palms) {
+    const cr = p.userData.crown;
+    cr.rotation.z = Math.sin(t * 1.45 + p.userData.phase) * 0.055;
+    cr.rotation.x = Math.cos(t * 1.15 + p.userData.phase) * 0.035;
+  }
+
+  // Gentle upward float for golden dust/pollen motes
+  const mp = moteGeo.attributes.position.array;
+  for (let i = 0; i < moteCount; i++) {
+    mp[i * 3 + 1] = ((motePos[i * 3 + 1] + t * 0.28) % 7.5) + 0.3;
+  }
+  moteGeo.attributes.position.needsUpdate = true;
+
+  // SHOT SWITCHING & CAMERA CHOREOGRAPHY
+  if (t < 10.90 && camera.fov !== 38) {
+    camera.fov = 38;
+    camera.updateProjectionMatrix();
+  }
+  if (t < 3.10) {
+    // ------------------------------------------------------------------------
+    // SHOT 1 (0.00s - 3.10s): PARCHED DROUGHT LAND ("Year ki okka panta kastam")
+    // ------------------------------------------------------------------------
+    droughtGroup.visible = true;
+    konaseemaGroup.visible = false;
+
+    const u = easeInOutCubic(t / 3.10);
+    camera.position.set(lerp(-1.2, 0.4, u), lerp(1.55, 2.35, u), lerp(10.5, 4.2, u));
+    camera.lookAt(0.2, 0.35, -6.5);
+
+    // Harsh parched golden-amber drought sky & sun
+    skyUniforms.uTopColor.value.setHex(0x8e6b46);
+    skyUniforms.uMidColor.value.setHex(0xdcb172);
+    skyUniforms.uBotColor.value.setHex(0xf2d198);
+    skyUniforms.uSunDir.value.set(-0.35, 0.22, -0.9).normalize();
+    scene.fog.color.setHex(0xdfb882);
+    scene.fog.density = 0.022;
+
+    sunLight.color.setHex(0xffc978);
+    sunLight.intensity = 2.6;
+    sunLight.position.set(-16, 12, -10);
+    hemiLight.color.setHex(0xffe1b0);
+    hemiLight.groundColor.setHex(0x5e3f24);
+
+    hd2dPass.uniforms.uFocusY.value = 0.46;
+    hd2dPass.uniforms.uFocusBand.value = 0.20;
+    hd2dPass.uniforms.uBlurStrength.value = 2.4;
+    hd2dPass.uniforms.uWarmth.value = 0.22;
+    // Quick cinematic dip-to-gold transition right at 3.0s
+    const fadeOut = 1.0 - smoothstep(2.90, 3.10, t);
+    hd2dPass.uniforms.uFade.value = smoothstep(0.0, 0.28, t) * (0.18 + 0.82 * fadeOut);
+  } else if (t < 7.00) {
+    // ------------------------------------------------------------------------
+    // SHOT 2 (3.10s - 7.00s): KONASEEMA REVEAL + RAMAYYA GREETING ON BUND!
+    // ------------------------------------------------------------------------
+    droughtGroup.visible = false;
+    konaseemaGroup.visible = true;
+    ramayyaMain.visible = true;
+    ramayyaTholakari.visible = false;
+    ramayyaDalwa.visible = false;
+    rainMat.opacity = 0.0;
+
+    const u = easeOutCubic((t - 3.10) / 3.90);
+    // Sweeping low-angle crane-in across the sparkling canal toward Ramayya
+    camera.position.set(lerp(4.4, 0.65, u), lerp(4.2, 2.05, u), lerp(10.8, 5.45, u));
+    camera.lookAt(lerp(1.2, 0.0, u), lerp(1.1, 1.55, u), lerp(-1.5, 0.4, u));
+
+    // Vibrant Konaseema golden-morning sky
+    skyUniforms.uTopColor.value.setHex(0x2c6eb2);
+    skyUniforms.uMidColor.value.setHex(0x8bc6df);
+    skyUniforms.uBotColor.value.setHex(0xf8e2b2);
+    skyUniforms.uSunDir.value.set(-0.55, 0.42, -0.72).normalize();
+    scene.fog.color.setHex(0xd6e2d2);
+    scene.fog.density = 0.011;
+
+    sunLight.color.setHex(0xffe6b2);
+    sunLight.intensity = 2.45;
+    sunLight.position.set(-14, 17, 10);
+    hemiLight.color.setHex(0xc4e6ff);
+    hemiLight.groundColor.setHex(0x4c6232);
+
+    // Ramayya Front Idle Greeting (Cell 0,0) with subtle breathing & billboarding toward camera
+    ramayyaMain.userData.setCell(0, 0);
+    ramayyaMain.scale.set(1.0, 1.0 + Math.sin(t * 3.2) * 0.014, 1.0);
+    ramayyaMain.lookAt(camera.position.x, ramayyaMain.position.y, camera.position.z);
+
+    // Sync 3D key light + warm rim light to Ramayya's Normal Map shader
+    const ru = ramayyaMain.userData.uniforms;
+    ru.uLightDir.value.set(-0.65, 0.55, 0.52).normalize();
+    ru.uLightColor.value.setHex(0xffe8b8);
+    ru.uAmbientColor.value.setHex(0x4d5d6e);
+    ru.uRimDir.value.set(0.8, 0.45, 0.2).normalize();
+    ru.uRimColor.value.setHex(0xffb84d);
+    ru.uRimStrength.value = 0.78;
+    ru.uFogColor.value.copy(scene.fog.color);
+    ru.uFogDensity.value = scene.fog.density;
+
+    rayMat.uniforms.uOpacity.value = 0.16;
+    hd2dPass.uniforms.uFocusY.value = 0.49;
+    hd2dPass.uniforms.uFocusBand.value = 0.24;
+    hd2dPass.uniforms.uBlurStrength.value = 2.0;
+    hd2dPass.uniforms.uWarmth.value = 0.10;
+    hd2dPass.uniforms.uFade.value = 0.18 + 0.82 * smoothstep(3.10, 3.35, t);
+  } else if (t < 10.90) {
+    // ------------------------------------------------------------------------
+    // SHOT 3 (7.00s - 10.90s): HERO 3D ORBIT + DYNAMIC SUNLIGHT WRAP ON RAMAYYA!
+    // ("Ela? Okkate bhoomi, rendu sarlu ela pandutundi?")
+    // ------------------------------------------------------------------------
+    droughtGroup.visible = false;
+    konaseemaGroup.visible = true;
+    ramayyaMain.visible = true;
+    ramayyaTholakari.visible = false;
+    ramayyaDalwa.visible = false;
+    rainMat.opacity = 0.0;
+
+    const u = easeInOutCubic((t - 7.00) / 3.90);
+    // Smooth 3D arc around Ramayya showcasing real foreground/midground/background parallax
+    const angle = lerp(0.12, -0.78, u);
+    const radius = lerp(5.45, 6.2, u);
+    camera.position.set(Math.sin(angle) * radius, lerp(2.05, 2.55, u), 0.6 + Math.cos(angle) * radius);
+    camera.lookAt(0.0, 1.48, 0.2);
+
+    // Dynamic 3D sunlight sweep across the field & across Ramayya's custom Normal Map!
+    const sunSweep = lerp(-0.85, 0.85, u);
+    sunLight.position.set(sunSweep * 18, 14 + Math.sin(u * Math.PI) * 5, 9);
+    const isWarm = smoothstep(0.35, 0.75, u);
+    sunLight.color.setHex(0x8bc4ff).lerp(new THREE.Color(0xffd27a), isWarm);
+    sunLight.intensity = lerp(2.1, 2.65, isWarm);
+
+    skyUniforms.uTopColor.value.setHex(0x284e78).lerp(new THREE.Color(0x3a72b0), isWarm);
+    skyUniforms.uBotColor.value.setHex(0xa8c8d8).lerp(new THREE.Color(0xffd898), isWarm);
+    scene.fog.color.setHex(0xb8ccd4).lerp(new THREE.Color(0xe6d6b4), isWarm);
+
+    // Switch Ramayya from Greeting (0,0) -> Dalwa Sun Check (2,1) mid-orbit for expressive storytelling!
+    ramayyaMain.userData.setCell(u < 0.45 ? 0 : 2, u < 0.45 ? 0 : 1);
+    ramayyaMain.scale.set(1.0, 1.0 + Math.sin(t * 3.4) * 0.015, 1.0);
+    ramayyaMain.lookAt(camera.position.x, ramayyaMain.position.y, camera.position.z);
+
+    const ru = ramayyaMain.userData.uniforms;
+    ru.uLightDir.value.set(sunSweep, 0.55, 0.52).normalize();
+    ru.uLightColor.value.copy(sunLight.color);
+    ru.uAmbientColor.value.setHex(0x526882).lerp(new THREE.Color(0x625a48), isWarm);
+    ru.uRimDir.value.set(-sunSweep, 0.45, 0.2).normalize();
+    ru.uRimColor.value.setHex(0x78d2ff).lerp(new THREE.Color(0xffc252), isWarm);
+    ru.uRimStrength.value = 0.96;
+    ru.uFogColor.value.copy(scene.fog.color);
+
+    rayMat.uniforms.uOpacity.value = lerp(0.08, 0.20, isWarm);
+    hd2dPass.uniforms.uFocusY.value = 0.48;
+    hd2dPass.uniforms.uBlurStrength.value = 2.2;
+    hd2dPass.uniforms.uWarmth.value = lerp(-0.04, 0.14, isWarm);
+    hd2dPass.uniforms.uFade.value = 1.0;
+  } else {
+    // ------------------------------------------------------------------------
+    // SHOT 4 (10.90s - 15.20s): MAJESTIC OCTOPATH DIORAMA AERIAL SPLIT!
+    // ("Deeni secret rendu seasons: Tholakari, Dalwa.")
+    // Left = Monsoon Emerald + Ramayya Planting | Center = Godavari Canal + Sluice | Right = Dalwa Gold + Ramayya Harvest
+    // ------------------------------------------------------------------------
+    droughtGroup.visible = false;
+    konaseemaGroup.visible = true;
+    ramayyaMain.visible = false;
+    ramayyaTholakari.visible = true;
+    ramayyaDalwa.visible = true;
+
+    const u = easeOutCubic((t - 10.90) / 4.30);
+    // Crane up into iconic HD-2D tilt-shift miniature-world vantage framing BOTH Tholakari & Dalwa Ramayyas + Godavari Canal!
+    camera.fov = lerp(38, 46, u);
+    camera.updateProjectionMatrix();
+    camera.position.set(lerp(2.2, 2.6, u), lerp(5.4, 7.6, u), lerp(12.2, 16.4, u));
+    camera.lookAt(2.6, 0.75, -3.2);
+
+    // Rich dramatic split sky (cool atmospheric top, warm golden horizon)
+    skyUniforms.uTopColor.value.setHex(0x244c7c);
+    skyUniforms.uMidColor.value.setHex(0x7caac8);
+    skyUniforms.uBotColor.value.setHex(0xf4d298);
+    scene.fog.color.setHex(0xc8d4cc);
+    scene.fog.density = 0.0095;
+
+    sunLight.color.setHex(0xffe0a0);
+    sunLight.intensity = 2.5;
+    sunLight.position.set(16, 18, 8);
+
+    // Animate 3D Tholakari Monsoon rain streaks over the Left Bank when "Tholakari" is spoken!
+    const rainAlpha = smoothstep(12.8, 13.5, t) * 0.55;
+    rainMat.opacity = rainAlpha;
+    if (rainAlpha > 0.01) {
+      const rv = rainGeo.attributes.position.array;
+      for (let i = 0; i < rainCount; i++) {
+        const s = rainSeeds[i];
+        const yTop = ((s.y - t * s.speed) % 12.0 + 12.0) % 12.0;
+        rv[i * 6 + 0] = s.x;
+        rv[i * 6 + 1] = yTop;
+        rv[i * 6 + 2] = s.z;
+        rv[i * 6 + 3] = s.x - 0.16;
+        rv[i * 6 + 4] = yTop - 0.85;
+        rv[i * 6 + 5] = s.z;
+      }
+      rainGeo.attributes.position.needsUpdate = true;
+    }
+
+    // Billboard both seasonal Ramayyas to camera with distinct 3D seasonal normal-map lighting!
+    ramayyaTholakari.lookAt(camera.position.x, ramayyaTholakari.position.y, camera.position.z);
+    ramayyaTholakari.scale.set(1.0, 1.0 + Math.sin(t * 4.0) * 0.02, 1.0);
+    const tu = ramayyaTholakari.userData.uniforms;
+    tu.uLightDir.value.set(-0.7, 0.6, 0.45).normalize();
+    tu.uLightColor.value.setHex(0x88ccff);
+    tu.uAmbientColor.value.setHex(0x34485c);
+    tu.uRimDir.value.set(0.75, 0.4, 0.2).normalize();
+    tu.uRimColor.value.setHex(0x70d4ff);
+    tu.uRimStrength.value = 0.95;
+    tu.uFogColor.value.copy(scene.fog.color);
+
+    ramayyaDalwa.lookAt(camera.position.x, ramayyaDalwa.position.y, camera.position.z);
+    ramayyaDalwa.scale.set(1.0, 1.0 + Math.sin(t * 3.5 + 1.2) * 0.02, 1.0);
+    const du = ramayyaDalwa.userData.uniforms;
+    du.uLightDir.value.set(0.65, 0.65, 0.45).normalize();
+    du.uLightColor.value.setHex(0xffe092);
+    du.uAmbientColor.value.setHex(0x524c3c);
+    du.uRimDir.value.set(-0.75, 0.45, 0.2).normalize();
+    du.uRimColor.value.setHex(0xffc64a);
+    du.uRimStrength.value = 0.95;
+    du.uFogColor.value.copy(scene.fog.color);
+
+    rayMat.uniforms.uOpacity.value = 0.22;
+    // Signature strong Octopath Tilt-Shift miniature blur on aerial diorama!
+    hd2dPass.uniforms.uFocusY.value = 0.50;
+    hd2dPass.uniforms.uFocusBand.value = 0.18;
+    hd2dPass.uniforms.uBlurStrength.value = 2.85;
+    hd2dPass.uniforms.uWarmth.value = 0.10;
+    hd2dPass.uniforms.uFade.value = 1.0;
+  }
+
+  composer.render();
+  drawCaptions(t);
+}
+
+function captureFrame(t, quality = 0.92) {
+  drawAt(t);
+  outCtx.clearRect(0, 0, W, H);
+  outCtx.drawImage(glCanvas, 0, 0);
+  outCtx.drawImage(hudCanvas, 0, 0);
+  return outCanvas.toDataURL('image/jpeg', quality);
+}
+
+window.OP = {
+  ready: false,
+  bootError: null,
+  duration: () => DURATION,
+  draw: drawAt,
+  frame: captureFrame,
+};
+
+boot();
+</script>
+</body>
+</html>

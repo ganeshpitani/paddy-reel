@@ -1,0 +1,95 @@
+[gd_scene load_steps=9 format=3]
+
+[ext_resource type="Script" path="res://scripts/pixar_diorama.gd" id="1_main"]
+[ext_resource type="Shader" path="res://shaders/pixar_water.gdshader" id="2_water"]
+
+[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_1"]
+sky_top_color = Color(0.05, 0.28, 0.70, 1)
+sky_horizon_color = Color(0.42, 0.74, 0.96, 1)
+sky_curve = 0.12
+ground_bottom_color = Color(0.10, 0.20, 0.10, 1)
+ground_horizon_color = Color(0.36, 0.62, 0.82, 1)
+sun_angle_max = 18.0
+
+[sub_resource type="Sky" id="Sky_1"]
+sky_material = SubResource("ProceduralSkyMaterial_1")
+
+[sub_resource type="Environment" id="Environment_1"]
+background_mode = 2
+sky = SubResource("Sky_1")
+ambient_light_source = 3
+ambient_light_color = Color(0.48, 0.68, 0.92, 1)
+ambient_light_energy = 0.38
+tonemap_mode = 2
+tonemap_exposure = 0.78
+glow_enabled = true
+glow_intensity = 0.08
+glow_bloom = 0.0
+fog_enabled = true
+fog_light_color = Color(0.46, 0.70, 0.90, 1)
+fog_density = 0.0020
+adjustment_enabled = true
+adjustment_contrast = 1.12
+adjustment_saturation = 1.18
+
+[sub_resource type="CameraAttributesPractical" id="CameraAttributesPractical_1"]
+dof_blur_far_enabled = true
+dof_blur_far_distance = 12.0
+dof_blur_far_transition = 10.0
+dof_blur_near_enabled = true
+dof_blur_near_distance = 1.8
+dof_blur_near_transition = 1.5
+dof_blur_amount = 0.14
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_water"]
+shader = ExtResource("2_water")
+
+[sub_resource type="PlaneMesh" id="PlaneMesh_water"]
+size = Vector2(52.0, 44.0)
+subdivide_width = 56
+subdivide_depth = 56
+
+[node name="PixarDiorama" type="Node3D"]
+script = ExtResource("1_main")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_1")
+
+[node name="SunLight" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.766044, 0.436685, -0.471819, 0, 0.733730, 0.679441, 0.642788, -0.520481, 0.562070, -14, 13, 12)
+light_color = Color(1, 0.94, 0.84, 1)
+light_energy = 1.18
+shadow_enabled = true
+shadow_bias = 0.025
+shadow_blur = 2.0
+
+[node name="RimFillLight" type="DirectionalLight3D" parent="."]
+transform = Transform3D(-0.866025, 0.25, 0.433013, 0, 0.866025, -0.5, -0.5, -0.433013, -0.75, 10, 8, -10)
+light_color = Color(0.58, 0.78, 1.0, 1)
+light_energy = 0.42
+shadow_enabled = false
+
+[node name="GodavariWater" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2.0, -0.24, -15.5)
+mesh = SubResource("PlaneMesh_water")
+surface_material_override/0 = SubResource("ShaderMaterial_water")
+
+[node name="PixarClouds" type="Node3D" parent="."]
+
+[node name="WorldProps" type="Node3D" parent="."]
+
+[node name="KonaseemaFarmer" type="Node3D" parent="."]
+
+[node name="AnimatedSprite3D" type="AnimatedSprite3D" parent="KonaseemaFarmer"]
+centered = false
+offset = Vector2(-384, 0)
+pixel_size = 0.00192
+billboard = 2
+shaded = true
+alpha_cut = 2
+alpha_scissor_threshold = 0.45
+cast_shadow = 1
+
+[node name="Camera3D" type="Camera3D" parent="."]
+attributes = SubResource("CameraAttributesPractical_1")
+fov = 42.0

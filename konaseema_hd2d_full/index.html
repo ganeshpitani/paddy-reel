@@ -1,0 +1,1453 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Konaseema HD-2D — Tholakari & Dalwa (Full Reel 89.67s)</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 1080px;
+    height: 1920px;
+    overflow: hidden;
+    background: #0d1117;
+    font-family: 'Segoe UI', system-ui, sans-serif;
+  }
+  #stage { position: relative; width: 1080px; height: 1920px; }
+  #gl, #hud { position: absolute; inset: 0; width: 1080px; height: 1920px; display: block; }
+  #hud { pointer-events: none; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/reel/vendor/three.module.js",
+    "three/addons/": "/reel/vendor/addons/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="stage">
+  <canvas id="gl" width="1080" height="1920"></canvas>
+  <canvas id="hud" width="1080" height="1920"></canvas>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const W = 1080, H = 1920;
+const DURATION = 89.67;
+
+const glCanvas = document.getElementById('gl');
+const hudCanvas = document.getElementById('hud');
+const hudCtx = hudCanvas.getContext('2d');
+const outCanvas = document.createElement('canvas');
+outCanvas.width = W; outCanvas.height = H;
+const outCtx = outCanvas.getContext('2d');
+
+// ============================================================================
+// DETERMINISTIC PRNG & MATH HELPERS
+// ============================================================================
+function mulberry32(seed) {
+  return function() {
+    let t = seed += 0x6D2B79F5;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rand = mulberry32(20261216);
+const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
+const lerp = (a, b, t) => a + (b - a) * t;
+const smoothstep = (e0, e1, x) => {
+  const t = clamp((x - e0) / (e1 - e0));
+  return t * t * (3 - 2 * t);
+};
+const easeOutCubic = (t) => 1 - Math.pow(1 - clamp(t), 3);
+const easeInOutCubic = (t) => {
+  t = clamp(t);
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+};
+
+// ============================================================================
+// PROCEDURAL PBR TEXTURES
+// ============================================================================
+function createCrackedClayTextures() {
+  const S = 512;
+  const colC = document.createElement('canvas'); colC.width = S; colC.height = S;
+  const cc = colC.getContext('2d');
+  const bmpC = document.createElement('canvas'); bmpC.width = S; bmpC.height = S;
+  const bc = bmpC.getContext('2d');
+  const rng = mulberry32(9912);
+  const pts = Array.from({ length: 42 }, () => ({ x: rng() * S, y: rng() * S }));
+  const colImg = cc.createImageData(S, S), bmpImg = bc.createImageData(S, S);
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      let d1 = 1e9, d2 = 1e9, id1 = 0;
+      for (let i = 0; i < pts.length; i++) {
+        let dx = Math.abs(x - pts[i].x); if (dx > S * 0.5) dx = S - dx;
+        let dy = Math.abs(y - pts[i].y); if (dy > S * 0.5) dy = S - dy;
+        const d = Math.sqrt(dx * dx + dy * dy);
+        if (d < d1) { d2 = d1; d1 = d; id1 = i; } else if (d < d2) { d2 = d; }
+      }
+      const edge = d2 - d1;
+      const crack = smoothstep(0.0, 7.5, edge);
+      const curl = smoothstep(6.0, 26.0, edge);
+      const grain = (Math.sin(x * 0.37 + y * 0.21) * 0.5 + 0.5) * 14;
+      const tint = ((id1 * 37) % 19) - 9;
+      const idx = (y * S + x) * 4;
+      colImg.data[idx]     = clamp(58 + crack * (132 + tint) - (1 - curl) * 18 + grain, 0, 255);
+      colImg.data[idx + 1] = clamp(40 + crack * (94 + tint * 0.7) - (1 - curl) * 14 + grain * 0.8, 0, 255);
+      colImg.data[idx + 2] = clamp(26 + crack * (56 + tint * 0.4) - (1 - curl) * 10 + grain * 0.5, 0, 255);
+      colImg.data[idx + 3] = 255;
+      const hVal = clamp(crack * 215 + curl * 35, 0, 255);
+      bmpImg.data[idx] = bmpImg.data[idx + 1] = bmpImg.data[idx + 2] = hVal; bmpImg.data[idx + 3] = 255;
+    }
+  }
+  cc.putImageData(colImg, 0, 0); bc.putImageData(bmpImg, 0, 0);
+  const map = new THREE.CanvasTexture(colC); map.wrapS = map.wrapT = THREE.RepeatWrapping; map.repeat.set(6, 6); map.colorSpace = THREE.SRGBColorSpace;
+  const bump = new THREE.CanvasTexture(bmpC); bump.wrapS = bump.wrapT = THREE.RepeatWrapping; bump.repeat.set(6, 6);
+  return { map, bump };
+}
+
+function createBundSoilTexture() {
+  const S = 512;
+  const c = document.createElement('canvas'); c.width = S; c.height = S;
+  const g = c.getContext('2d');
+  const grad = g.createLinearGradient(0, 0, S, 0);
+  grad.addColorStop(0.0, '#4c6d32'); grad.addColorStop(0.18, '#6a7a3e');
+  grad.addColorStop(0.28, '#96744e'); grad.addColorStop(0.50, '#b18c61');
+  grad.addColorStop(0.72, '#94724c'); grad.addColorStop(0.82, '#68793c'); grad.addColorStop(1.0, '#4a6b30');
+  g.fillStyle = grad; g.fillRect(0, 0, S, S);
+  const rng = mulberry32(4411);
+  for (let i = 0; i < 1800; i++) {
+    const x = rng() * S, y = rng() * S, rad = 1 + rng() * 3.5;
+    const isEdge = x < S * 0.24 || x > S * 0.76;
+    g.fillStyle = isEdge
+      ? (rng() > 0.4 ? 'rgba(56,98,34,0.45)' : 'rgba(96,134,48,0.35)')
+      : (rng() > 0.5 ? 'rgba(110,78,48,0.35)' : 'rgba(210,178,132,0.25)');
+    g.beginPath(); g.arc(x, y, rad, 0, Math.PI * 2); g.fill();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.ClampToEdgeWrapping; tex.wrapT = THREE.RepeatWrapping; tex.repeat.set(1, 10);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createStoneTexture() {
+  const S = 256;
+  const c = document.createElement('canvas'); c.width = S; c.height = S;
+  const g = c.getContext('2d');
+  g.fillStyle = '#8b8579'; g.fillRect(0, 0, S, S);
+  const rng = mulberry32(7721);
+  for (let row = 0; row < 8; row++) {
+    const y = row * 32, off = (row % 2) * 32;
+    for (let col = -1; col < 5; col++) {
+      const shade = 118 + Math.floor(rng() * 36);
+      g.fillStyle = `rgb(${shade},${shade - 4},${shade - 12})`;
+      g.fillRect(col * 64 + off + 2, y + 2, 60, 28);
+    }
+  }
+  const mg = g.createLinearGradient(0, S * 0.55, 0, S);
+  mg.addColorStop(0, 'rgba(42,74,38,0)'); mg.addColorStop(1, 'rgba(34,62,32,0.62)');
+  g.fillStyle = mg; g.fillRect(0, S * 0.55, S, S * 0.45);
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createBokehDotTexture() {
+  const c = document.createElement('canvas'); c.width = 64; c.height = 64;
+  const g = c.getContext('2d');
+  const rg = g.createRadialGradient(32, 32, 2, 32, 32, 30);
+  rg.addColorStop(0.0, 'rgba(255,248,210,1.0)');
+  rg.addColorStop(0.45, 'rgba(255,224,140,0.65)');
+  rg.addColorStop(1.0, 'rgba(255,210,100,0.0)');
+  g.fillStyle = rg; g.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+}
+
+function createWoodTexture() {
+  const S = 256;
+  const c = document.createElement('canvas'); c.width = S; c.height = S;
+  const g = c.getContext('2d');
+  g.fillStyle = '#5c3a21'; g.fillRect(0, 0, S, S);
+  for (let y = 0; y < S; y += 3) {
+    const v = Math.sin(y * 0.12) * 14;
+    g.fillStyle = `rgb(${92 + v}, ${58 + v * 0.7}, ${33 + v * 0.4})`;
+    g.fillRect(0, y, S, 3);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+// ============================================================================
+// THREE.JS RENDERER & OCTOPATH HD-2D POST-PROCESSING
+// ============================================================================
+const renderer = new THREE.WebGLRenderer({
+  canvas: glCanvas,
+  antialias: true,
+  powerPreference: 'high-performance',
+  preserveDrawingBuffer: true,
+});
+renderer.setSize(W, H, false);
+renderer.setPixelRatio(1);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.08;
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0xd8c8a4, 0.014);
+const camera = new THREE.PerspectiveCamera(38, W / H, 0.2, 240);
+
+const composer = new EffectComposer(renderer);
+composer.setSize(W, H);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(W, H), 0.32, 0.55, 0.80);
+composer.addPass(bloomPass);
+
+const HD2DPostShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uResolution: { value: new THREE.Vector2(W, H) },
+    uFocusY: { value: 0.48 },
+    uFocusBand: { value: 0.23 },
+    uBlurStrength: { value: 2.0 },
+    uWarmth: { value: 0.08 },
+    uVignette: { value: 0.30 },
+    uFade: { value: 1.0 },
+    uFlash: { value: 0.0 },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+  `,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform vec2 uResolution;
+    uniform float uFocusY, uFocusBand, uBlurStrength, uWarmth, uVignette, uFade, uFlash;
+    varying vec2 vUv;
+    void main() {
+      float dist = max(0.0, abs(vUv.y - uFocusY) - uFocusBand);
+      float coc = clamp(dist * 3.2, 0.0, 1.0) * uBlurStrength;
+      vec2 texel = 1.0 / uResolution;
+      vec3 col = texture2D(tDiffuse, vUv).rgb;
+      if (coc > 0.05) {
+        vec3 acc = col * 1.4; float wSum = 1.4;
+        for (int i = 0; i < 12; i++) {
+          float ang = float(i) * 0.52359877;
+          vec2 off1 = vec2(cos(ang), sin(ang)) * texel * coc * 2.3;
+          vec2 off2 = vec2(cos(ang + 0.26), sin(ang + 0.26)) * texel * coc * 4.2;
+          acc += texture2D(tDiffuse, clamp(vUv + off1, 0.002, 0.998)).rgb;
+          acc += texture2D(tDiffuse, clamp(vUv + off2, 0.002, 0.998)).rgb * 0.7;
+          wSum += 1.7;
+        }
+        col = acc / wSum;
+      }
+      col.r *= (1.0 + uWarmth * 0.42);
+      col.g *= (1.0 + uWarmth * 0.14);
+      col.b *= (1.0 - uWarmth * 0.32);
+      col += vec3(0.85, 0.92, 1.0) * uFlash;
+      vec2 vc = vUv - 0.5;
+      col *= clamp(1.0 - dot(vc, vc) * uVignette * 2.1, 0.45, 1.0);
+      col *= uFade;
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `,
+};
+const hd2dPass = new ShaderPass(HD2DPostShader);
+composer.addPass(hd2dPass);
+composer.addPass(new OutputPass());
+
+// ============================================================================
+// SKY DOME & 3D LIGHTING RIG
+// ============================================================================
+const skyUniforms = {
+  uTopColor: { value: new THREE.Color(0x3a6fa8) },
+  uMidColor: { value: new THREE.Color(0x9ac6d8) },
+  uBotColor: { value: new THREE.Color(0xf4d8a4) },
+  uSunDir: { value: new THREE.Vector3(-0.4, 0.35, -0.85).normalize() },
+  uSunColor: { value: new THREE.Color(0xffe4a0) },
+};
+const skyDome = new THREE.Mesh(
+  new THREE.SphereGeometry(170, 32, 20),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, uniforms: skyUniforms,
+    vertexShader: `varying vec3 vDir; void main(){ vDir=normalize(position); gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+    fragmentShader: `
+      uniform vec3 uTopColor, uMidColor, uBotColor, uSunDir, uSunColor;
+      varying vec3 vDir;
+      void main(){
+        float h = clamp(vDir.y, 0.0, 1.0);
+        vec3 col = mix(uBotColor, uMidColor, smoothstep(0.0, 0.28, h));
+        col = mix(col, uTopColor, smoothstep(0.22, 0.85, h));
+        float s = max(dot(normalize(vDir), normalize(uSunDir)), 0.0);
+        col += uSunColor * pow(s, 14.0) * 0.52 + uSunColor * pow(s, 140.0) * 1.3;
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  })
+);
+scene.add(skyDome);
+
+const hemiLight = new THREE.HemisphereLight(0xbbe0ff, 0x5c4a32, 0.78);
+scene.add(hemiLight);
+
+const sunLight = new THREE.DirectionalLight(0xffe1a8, 2.35);
+sunLight.position.set(-14, 18, 12);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(2048, 2048);
+sunLight.shadow.camera.near = 2; sunLight.shadow.camera.far = 75;
+const sc = 24;
+sunLight.shadow.camera.left = -sc; sunLight.shadow.camera.right = sc;
+sunLight.shadow.camera.top = sc; sunLight.shadow.camera.bottom = -sc;
+sunLight.shadow.bias = -0.0012;
+sunLight.shadow.normalBias = 0.04;
+scene.add(sunLight);
+
+// ============================================================================
+// SET 1: PARCHED DROUGHT LAND (Shot 1)
+// ============================================================================
+const droughtGroup = new THREE.Group();
+scene.add(droughtGroup);
+
+const clayTex = createCrackedClayTextures();
+const droughtGroundGeo = new THREE.PlaneGeometry(70, 70, 64, 64);
+droughtGroundGeo.rotateX(-Math.PI / 2);
+const dgPos = droughtGroundGeo.attributes.position;
+for (let i = 0; i < dgPos.count; i++) {
+  const x = dgPos.getX(i), z = dgPos.getZ(i);
+  const ditch = -0.75 * Math.exp(-Math.pow((x - Math.sin(z * 0.14) * 1.6) / 2.2, 2));
+  dgPos.setY(i, ditch + Math.sin(x * 0.25) * Math.cos(z * 0.22) * 0.22);
+}
+droughtGroundGeo.computeVertexNormals();
+const droughtGround = new THREE.Mesh(
+  droughtGroundGeo,
+  new THREE.MeshStandardMaterial({ map: clayTex.map, bumpMap: clayTex.bump, bumpScale: 0.38, roughness: 0.94 })
+);
+droughtGround.receiveShadow = true;
+droughtGroup.add(droughtGround);
+
+const dummy = new THREE.Object3D();
+function createDryTuftGeo() {
+  const geo = new THREE.BufferGeometry(); const verts = [];
+  for (const [lx, h, lz] of [[-0.18,0.45,0.08],[0.16,0.38,-0.09],[-0.05,0.52,-0.14],[0.09,0.42,0.14]]) {
+    const w = 0.032;
+    verts.push(
+      -w,0,0, w,0,0, lx*0.5+w*0.5,h*0.6,lz*0.5,
+      -w,0,0, lx*0.5+w*0.5,h*0.6,lz*0.5, lx*0.5-w*0.5,h*0.6,lz*0.5,
+      lx*0.5-w*0.5,h*0.6,lz*0.5, lx*0.5+w*0.5,h*0.6,lz*0.5, lx*1.4,h*0.82,lz*1.4
+    );
+  }
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+const dryStalks = new THREE.InstancedMesh(createDryTuftGeo(), new THREE.MeshStandardMaterial({ color: 0xa6814c, roughness: 0.94, side: THREE.DoubleSide }), 300);
+dryStalks.castShadow = true;
+for (let i = 0; i < 300; i++) {
+  const x = (rand() - 0.5) * 26, z = (rand() - 0.5) * 30 - 2;
+  if (Math.abs(x - Math.sin(z * 0.14) * 1.6) < 2.4) dummy.scale.set(0, 0, 0);
+  else { dummy.position.set(x, -0.02, z); dummy.rotation.set(0, rand() * Math.PI * 2, 0); const s = 0.6 + rand() * 0.95; dummy.scale.set(s, s, s); }
+  dummy.updateMatrix(); dryStalks.setMatrixAt(i, dummy.matrix);
+}
+droughtGroup.add(dryStalks);
+
+const dryRocks = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(0.28, 0), new THREE.MeshStandardMaterial({ color: 0xa57c4e, roughness: 0.96, flatShading: true }), 55);
+dryRocks.castShadow = true; dryRocks.receiveShadow = true;
+for (let i = 0; i < 55; i++) {
+  const side = rand() > 0.5 ? 1 : -1, z = (rand() - 0.5) * 28 - 2;
+  dummy.position.set(Math.sin(z * 0.14) * 1.6 + side * (2.2 + rand() * 6.5), -0.06, z);
+  dummy.rotation.set(rand() * 0.4, rand() * Math.PI * 2, rand() * 0.4);
+  dummy.scale.set(0.8 + rand() * 1.6, 0.18 + rand() * 0.22, 0.7 + rand() * 1.4);
+  dummy.updateMatrix(); dryRocks.setMatrixAt(i, dummy.matrix);
+}
+droughtGroup.add(dryRocks);
+
+// Gnarled barren tree
+{
+  const t = new THREE.Group();
+  const bMat = new THREE.MeshStandardMaterial({ color: 0x563d28, roughness: 0.95 });
+  const addB = (x,y,z,rx,rz,l,rb,rt) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(rt,rb,l,6), bMat); m.position.set(x,y,z); m.rotation.set(rx,0,rz); m.castShadow = true; t.add(m); };
+  addB(0,1.4,0,0.05,0.08,2.8,0.24,0.14); addB(-0.65,3.1,0.1,0.1,0.58,1.9,0.13,0.05);
+  addB(0.58,2.95,-0.1,-0.1,-0.52,1.7,0.12,0.04); addB(-1.25,3.85,0.15,0.05,0.95,1.1,0.05,0.02); addB(1.15,3.65,-0.15,-0.05,-0.88,1.0,0.05,0.02);
+  t.position.set(2.4, -0.1, -7.2);
+  droughtGroup.add(t);
+}
+
+// ============================================================================
+// SET 2: KONASEEMA HD-2D DELTA WORLD (Main World across Shots 2-5, 7-15a)
+// ============================================================================
+const konaseemaGroup = new THREE.Group();
+scene.add(konaseemaGroup);
+
+const bundTex = createBundSoilTexture();
+const stoneTex = createStoneTexture();
+
+const bedMesh = new THREE.Mesh(new THREE.PlaneGeometry(110, 110).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x3b4d2a, roughness: 0.92 }));
+bedMesh.position.y = -0.52; bedMesh.receiveShadow = true; konaseemaGroup.add(bedMesh);
+
+const bundMesh = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.72, 50), new THREE.MeshStandardMaterial({ map: bundTex, roughness: 0.88 }));
+bundMesh.position.set(0.0, -0.06, -4); bundMesh.receiveShadow = true; bundMesh.castShadow = true; konaseemaGroup.add(bundMesh);
+
+const crossBundMat = new THREE.MeshStandardMaterial({ color: 0x5c7238, roughness: 0.92 });
+for (const zb of [-16, -8, 0, 8]) {
+  const cbL = new THREE.Mesh(new THREE.BoxGeometry(16, 0.34, 0.55), crossBundMat); cbL.position.set(-10.5, -0.22, zb); cbL.receiveShadow = true; konaseemaGroup.add(cbL);
+  const cbR = new THREE.Mesh(new THREE.BoxGeometry(16, 0.34, 0.55), crossBundMat); cbR.position.set(11.8, -0.22, zb); cbR.receiveShadow = true; konaseemaGroup.add(cbR);
+}
+
+const bankMat = new THREE.MeshStandardMaterial({ map: stoneTex, roughness: 0.85 });
+const bankL = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.75, 54), bankMat); bankL.position.set(1.82, -0.05, -4); bankL.receiveShadow = true; bankL.castShadow = true; konaseemaGroup.add(bankL);
+const bankR = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.75, 54), bankMat); bankR.position.set(5.45, -0.05, -4); bankR.receiveShadow = true; bankR.castShadow = true; konaseemaGroup.add(bankR);
+
+// Custom GLSL Animated Godavari Canal Water
+const waterUniforms = {
+  uTime: { value: 0 },
+  uSpeed: { value: 1.0 },
+  uDeepColor: { value: new THREE.Color(0x165e78) },
+  uShallowColor: { value: new THREE.Color(0x3ba8b8) },
+  uSunDir: { value: new THREE.Vector3(-0.5, 0.65, 0.5).normalize() },
+  uSunColor: { value: new THREE.Color(0xfff0c0) },
+};
+const canalWaterMat = new THREE.ShaderMaterial({
+  uniforms: waterUniforms, transparent: true,
+  vertexShader: `
+    uniform float uTime, uSpeed;
+    varying vec2 vUv; varying vec3 vWorldPos;
+    void main() {
+      vUv = uv; vec3 p = position;
+      p.y += sin(p.z * 2.2 - uTime * 3.8 * uSpeed + p.x * 1.5) * 0.038;
+      vec4 wp = modelMatrix * vec4(p, 1.0); vWorldPos = wp.xyz;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `,
+  fragmentShader: `
+    uniform float uTime, uSpeed;
+    uniform vec3 uDeepColor, uShallowColor, uSunDir, uSunColor;
+    varying vec2 vUv; varying vec3 vWorldPos;
+    float wave(vec2 p) {
+      float t = uTime * uSpeed;
+      return sin(p.x*4.2+p.y*2.5-t*4.2)*0.5 + sin(p.x*7.8-p.y*5.2-t*5.6)*0.3 + cos(p.x*12.0+p.y*8.0-t*6.5)*0.2;
+    }
+    void main() {
+      vec2 p = vWorldPos.xz * 0.65;
+      float w = wave(p), w2 = wave(p + vec2(0.08, 0.08));
+      vec3 n = normalize(vec3((w - w2)*1.4, 1.0, (w - w2)*1.8));
+      vec3 v = normalize(cameraPosition - vWorldPos);
+      float fres = pow(1.0 - max(dot(n, v), 0.0), 3.0);
+      vec3 col = mix(uDeepColor, uShallowColor, 0.45 + w*0.22 + fres*0.45);
+      vec3 h = normalize(normalize(uSunDir) + v);
+      col += uSunColor * pow(max(dot(n, h), 0.0), 64.0) * 1.65;
+      float edgeDist = min(vUv.x, 1.0 - vUv.x);
+      float foam = smoothstep(0.16, 0.02, edgeDist) * (0.5 + 0.5*sin(vWorldPos.z*5.0 - uTime*6.5*uSpeed));
+      float streak = smoothstep(0.74, 0.96, sin(vUv.x*18.0 + w*1.6) * sin(vWorldPos.z*1.8 - uTime*5.2*uSpeed));
+      col = mix(col, vec3(0.92, 0.97, 0.98), clamp(foam*0.55 + streak*0.28, 0.0, 0.78));
+      gl_FragColor = vec4(col, 0.92);
+    }
+  `,
+});
+const canalWater = new THREE.Mesh(new THREE.PlaneGeometry(3.25, 54, 24, 96).rotateX(-Math.PI / 2), canalWaterMat);
+canalWater.position.set(3.64, -0.14, -4); konaseemaGroup.add(canalWater);
+
+// Shallow reflective paddy water with animated raindrop ripple shader!
+const paddyWaterUniforms = {
+  uTime: { value: 0 },
+  uRainRipples: { value: 0.0 },
+  uWaterColor: { value: new THREE.Color(0x3b6872) },
+};
+const paddyWaterMat = new THREE.ShaderMaterial({
+  uniforms: paddyWaterUniforms, transparent: true,
+  vertexShader: `varying vec3 vWp; void main(){ vec4 wp=modelMatrix*vec4(position,1.0); vWp=wp.xyz; gl_Position=projectionMatrix*viewMatrix*wp; }`,
+  fragmentShader: `
+    uniform float uTime, uRainRipples; uniform vec3 uWaterColor;
+    varying vec3 vWp;
+    void main() {
+      vec3 col = uWaterColor;
+      if (uRainRipples > 0.01) {
+        vec2 cell = floor(vWp.xz * 1.15);
+        vec2 f = fract(vWp.xz * 1.15) - 0.5;
+        float phase = fract(uTime * 0.95 + sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453);
+        float d = length(f);
+        float ring = smoothstep(0.04, 0.0, abs(d - phase * 0.45)) * (1.0 - phase);
+        col += vec3(0.45, 0.65, 0.78) * ring * uRainRipples * 1.1;
+      }
+      gl_FragColor = vec4(col, 0.76);
+    }
+  `,
+});
+const paddyWaterL = new THREE.Mesh(new THREE.PlaneGeometry(24, 48).rotateX(-Math.PI / 2), paddyWaterMat);
+paddyWaterL.position.set(-13.8, -0.34, -4); konaseemaGroup.add(paddyWaterL);
+const paddyWaterR = new THREE.Mesh(new THREE.PlaneGeometry(24, 48).rotateX(-Math.PI / 2), paddyWaterMat);
+paddyWaterR.position.set(17.8, -0.34, -4); konaseemaGroup.add(paddyWaterR);
+
+// Stone Sluice Gate with animated lifting steel shutters (used for Canal & Rotational Water shots!)
+const sluiceGates = [];
+{
+  const g = new THREE.Group();
+  const ironMat = new THREE.MeshStandardMaterial({ color: 0x2c353d, roughness: 0.55, metalness: 0.65 });
+  for (const px of [-1.75, 0.0, 1.75]) {
+    const pier = new THREE.Mesh(new THREE.BoxGeometry(0.62, 2.2, 1.45), bankMat);
+    pier.position.set(px, 0.6, 0); pier.castShadow = true; pier.receiveShadow = true; g.add(pier);
+  }
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.35, 1.65), bankMat);
+  deck.position.set(0, 1.72, 0); deck.castShadow = true; deck.receiveShadow = true; g.add(deck);
+  for (const gx of [-0.88, 0.88]) {
+    const gate = new THREE.Mesh(new THREE.BoxGeometry(1.18, 1.05, 0.14), ironMat);
+    gate.position.set(gx, 0.62, 0); gate.castShadow = true; g.add(gate);
+    sluiceGates.push(gate);
+    const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 1.35, 8), ironMat); rod.position.set(gx, 1.95, 0); g.add(rod);
+    const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.04, 8, 16), ironMat); wheel.position.set(gx, 2.55, 0); g.add(wheel);
+  }
+  g.position.set(3.64, -0.1, -10.5);
+  konaseemaGroup.add(g);
+}
+
+// Instanced 3D Paddy Fields with dynamic height growth, storm bend, and green<->gold color morph!
+function createPaddyField(xMin, xMax, zMin, zMax, count, isGolden) {
+  const geo = new THREE.BufferGeometry(); const verts = [], uvs = [];
+  for (const b of [{ ox:-0.06, oz:0, lx:-0.16, lz:0.04, h:0.95 }, { ox:0, oz:0.04, lx:0.02, lz:0.12, h:1.12 }, { ox:0.06, oz:-0.02, lx:0.16, lz:-0.06, h:0.90 }]) {
+    const w = 0.055, xm = b.ox + b.lx * 0.45, zm = b.oz + b.lz * 0.45, ym = b.h * 0.55;
+    verts.push(
+      b.ox-w,0,b.oz, b.ox+w,0,b.oz, xm+w*0.65,ym,zm,
+      b.ox-w,0,b.oz, xm+w*0.65,ym,zm, xm-w*0.65,ym,zm,
+      xm-w*0.65,ym,zm, xm+w*0.65,ym,zm, b.ox+b.lx,b.h,b.oz+b.lz
+    );
+    uvs.push(0,0, 1,0, 1,0.55, 0,0, 1,0.55, 0,0.55, 0,0.55, 1,0.55, 0.5,1);
+  }
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.computeVertexNormals();
+
+  const uTime = { value: 0 }, uGoldMix = { value: isGolden ? 1.0 : 0.0 }, uHeightScale = { value: 1.0 }, uStormWind = { value: 0.0 };
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72, side: THREE.DoubleSide });
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = uTime; shader.uniforms.uGoldMix = uGoldMix;
+    shader.uniforms.uHeightScale = uHeightScale; shader.uniforms.uStormWind = uStormWind;
+    shader.vertexShader = `uniform float uTime, uHeightScale, uStormWind; varying float vBladeH, vPatchNoise;\n` + shader.vertexShader;
+    shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `
+      #include <begin_vertex>
+      vBladeH = uv.y;
+      transformed.y *= uHeightScale;
+      vec4 instW = instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+      vPatchNoise = sin(instW.x * 0.45 + instW.z * 0.35) * 0.5 + 0.5;
+      float sway = sin(uTime * (2.4 + uStormWind * 4.5) + instW.x * 0.7 + instW.z * 0.55) * (0.16 + uStormWind * 0.36) * uv.y * uv.y;
+      float stormLean = uStormWind * 0.55 * uv.y * uv.y;
+      transformed.x += sway + stormLean;
+      transformed.z += sway * 0.55;
+      transformed.y *= (1.0 - uStormWind * 0.32 * uv.y);
+    `);
+    shader.fragmentShader = `uniform float uGoldMix; varying float vBladeH, vPatchNoise;\n` + shader.fragmentShader;
+    shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', `
+      #include <color_fragment>
+      vec3 greenBase = vec3(0.11, 0.30, 0.08);
+      vec3 greenTip  = mix(vec3(0.32, 0.68, 0.16), vec3(0.46, 0.78, 0.22), vPatchNoise);
+      vec3 goldBase  = vec3(0.36, 0.34, 0.10);
+      vec3 goldTip   = mix(vec3(0.88, 0.66, 0.14), vec3(0.98, 0.80, 0.28), vPatchNoise);
+      diffuseColor.rgb *= mix(mix(greenBase, greenTip, smoothstep(0.0, 0.95, vBladeH)), mix(goldBase, goldTip, smoothstep(0.0, 0.92, vBladeH)), uGoldMix);
+    `);
+  };
+  const mesh = new THREE.InstancedMesh(geo, mat, count);
+  mesh.receiveShadow = true;
+  for (let i = 0; i < count; i++) {
+    const x = lerp(xMin, xMax, rand()), z = lerp(zMin, zMax, rand());
+    if (Math.abs(z + 16) < 0.45 || Math.abs(z + 8) < 0.45 || Math.abs(z) < 0.45 || Math.abs(z - 8) < 0.45) dummy.scale.set(0, 0, 0);
+    else { dummy.position.set(x, -0.36, z); dummy.rotation.set(0, rand() * Math.PI * 2, 0); const s = 0.78 + rand() * 0.48; dummy.scale.set(s, s * (0.85 + rand() * 0.35), s); }
+    dummy.updateMatrix(); mesh.setMatrixAt(i, dummy.matrix);
+  }
+  konaseemaGroup.add(mesh);
+  return { mesh, uTime, uGoldMix, uHeightScale, uStormWind };
+}
+
+const paddyLeft = createPaddyField(-15.5, -2.0, -22, 12, 3400, false);
+const paddyRight = createPaddyField(6.2, 19.5, -22, 12, 3400, true);
+
+// Authentic Curved 3D Coconut Palms
+function createCoconutPalm(height = 7.2, curveAmt = 1.1, curveAngle = 0) {
+  const palm = new THREE.Group();
+  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x765b44, roughness: 0.92 });
+  const frondMat = new THREE.MeshStandardMaterial({ color: 0x3b7a2a, roughness: 0.68, side: THREE.DoubleSide });
+  const cocoMat = new THREE.MeshStandardMaterial({ color: 0x5c8028, roughness: 0.55 });
+  const segs = 12; let px = 0, py = 0, pz = 0;
+  for (let i = 0; i < segs; i++) {
+    const t0 = i / segs, t1 = (i + 1) / segs, segH = height / segs;
+    const dx = Math.cos(curveAngle) * curveAmt * (t1*t1 - t0*t0);
+    const dz = Math.sin(curveAngle) * curveAmt * (t1*t1 - t0*t0);
+    const seg = new THREE.Mesh(new THREE.CylinderGeometry(lerp(0.28,0.13,t1), lerp(0.28,0.13,t0), segH*1.08, 7), trunkMat);
+    seg.position.set(px + dx*0.5, py + segH*0.5, pz + dz*0.5);
+    seg.rotation.z = -Math.atan2(dx, segH); seg.rotation.x = Math.atan2(dz, segH);
+    seg.castShadow = true; seg.receiveShadow = true; palm.add(seg);
+    px += dx; py += segH; pz += dz;
+  }
+  const crown = new THREE.Group(); crown.position.set(px, py, pz); palm.add(crown);
+  for (let c = 0; c < 6; c++) {
+    const a = (c / 6) * Math.PI * 2;
+    const coco = new THREE.Mesh(new THREE.SphereGeometry(0.16, 7, 6), cocoMat);
+    coco.scale.set(1, 1.2, 1); coco.position.set(Math.cos(a)*0.24, -0.18 - (c%2)*0.1, Math.sin(a)*0.24);
+    crown.add(coco);
+  }
+  for (let f = 0; f < 11; f++) {
+    const az = (f / 11) * Math.PI * 2 + (rand() - 0.5) * 0.25, pitch = f % 2 === 0 ? 0.35 : 0.08, fl = 2.6 + rand() * 0.7;
+    const fg = new THREE.BufferGeometry(), fv = [];
+    for (let s = 0; s < 6; s++) {
+      const u0 = s/6, u1 = (s+1)/6, z0 = u0*fl, z1 = u1*fl;
+      const y0 = Math.sin(u0*Math.PI*0.85)*0.75 - u0*u0*1.15, y1 = Math.sin(u1*Math.PI*0.85)*0.75 - u1*u1*1.15;
+      const w0 = Math.sin(u0*Math.PI)*0.55 + 0.05, w1 = Math.sin(u1*Math.PI)*0.55 + 0.02;
+      fv.push(
+        0,y0,z0, -w0,y0-w0*0.38,z0, -w1,y1-w1*0.38,z1,  0,y0,z0, -w1,y1-w1*0.38,z1, 0,y1,z1,
+        0,y0,z0,  w1,y1-w1*0.38,z1,  w0,y0-w0*0.38,z0,  0,y0,z0,  0,y1,z1, w1,y1-w1*0.38,z1
+      );
+    }
+    fg.setAttribute('position', new THREE.Float32BufferAttribute(fv, 3)); fg.computeVertexNormals();
+    const fMesh = new THREE.Mesh(fg, frondMat); fMesh.rotation.y = az; fMesh.rotation.x = -pitch; fMesh.castShadow = true; crown.add(fMesh);
+  }
+  palm.userData = { crown, phase: rand() * Math.PI * 2 };
+  return palm;
+}
+const palms = [];
+for (const [x,z,h,c,a] of [
+  [-2.6,-3.5,6.8,1.2,2.5],[-3.8,-11.0,7.6,1.4,1.8],[-7.5,-16.5,8.2,1.1,0.9],[-12.0,-9.0,7.4,1.3,2.2],
+  [6.4,-2.5,6.6,1.1,-0.4],[6.8,-10.5,7.8,1.5,-0.8],[10.2,-16.8,8.4,1.2,0.4],[14.0,-7.5,7.2,1.1,-1.2],
+  [-1.8,-19.5,8.6,1.0,2.0],[6.2,-19.0,8.0,1.3,-0.6],[-4.4,6.2,6.4,1.3,2.9],[7.2,5.8,6.5,1.2,-0.3]
+]) {
+  const p = createCoconutPalm(h, c, a); p.position.set(x, -0.1, z); konaseemaGroup.add(p); palms.push(p);
+}
+
+// Traditional Konaseema Village Houses (Penkutillu)
+function createPenkutillu(x, z, rotY = 0) {
+  const house = new THREE.Group();
+  const base = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.8, 2.6), new THREE.MeshStandardMaterial({ color: 0xf0e4c8, roughness: 0.88 }));
+  base.position.y = 0.9; base.castShadow = true; base.receiveShadow = true; house.add(base);
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(2.65, 1.55, 4), new THREE.MeshStandardMaterial({ color: 0xa8442a, roughness: 0.78 }));
+  roof.rotation.y = Math.PI / 4; roof.scale.set(1.18, 1, 0.95); roof.position.y = 2.48; roof.castShadow = true; house.add(roof);
+  const door = new THREE.Mesh(new THREE.PlaneGeometry(0.72, 1.18), new THREE.MeshBasicMaterial({ color: 0xffc864 }));
+  door.position.set(0, 0.65, 1.32); house.add(door);
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0x56361c, roughness: 0.85 });
+  for (const px of [-1.4,-0.5,0.5,1.4]) { const pil = new THREE.Mesh(new THREE.CylinderGeometry(0.06,0.07,1.75,6), woodMat); pil.position.set(px, 0.88, 1.55); house.add(pil); }
+  house.position.set(x, -0.18, z); house.rotation.y = rotY;
+  return house;
+}
+konaseemaGroup.add(createPenkutillu(-10.5, -18.5, 0.35));
+konaseemaGroup.add(createPenkutillu(-5.8, -21.2, 0.18));
+konaseemaGroup.add(createPenkutillu(12.2, -19.2, -0.32));
+
+// ============================================================================
+// SET 3: 3D DOWLESWARAM BARRAGE (Shot 6 — June 1st Gates Open -> 2 Lakh Acres!)
+// ============================================================================
+const barrageGroup = new THREE.Group();
+barrageGroup.visible = false;
+scene.add(barrageGroup);
+
+const barrageGates = [];
+const barrageSpills = [];
+{
+  const masonryMat = new THREE.MeshStandardMaterial({ map: stoneTex, roughness: 0.82 });
+  const gateSteelMat = new THREE.MeshStandardMaterial({ color: 0x2c3e4f, roughness: 0.45, metalness: 0.72 });
+  const roadMat = new THREE.MeshStandardMaterial({ color: 0x56595e, roughness: 0.9 });
+
+  // Wide Godavari River Basin below the barrage
+  const river = new THREE.Mesh(new THREE.PlaneGeometry(46, 54, 28, 64).rotateX(-Math.PI / 2), canalWaterMat);
+  river.position.set(0, -0.4, 2);
+  barrageGroup.add(river);
+
+  // 7 Massive Barrage Piers spanning across the river
+  for (let i = -3; i <= 3; i++) {
+    const px = i * 3.4;
+    const pier = new THREE.Mesh(new THREE.BoxGeometry(0.95, 5.2, 3.2), masonryMat);
+    pier.position.set(px, 1.8, -6.5); pier.castShadow = true; pier.receiveShadow = true; barrageGroup.add(pier);
+    // Cutwater nose on front of pier
+    const nose = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.56, 4.8, 6), masonryMat);
+    nose.position.set(px, 1.6, -4.9); nose.castShadow = true; barrageGroup.add(nose);
+    // Overhead hoist tower pillar
+    const tower = new THREE.Mesh(new THREE.BoxGeometry(0.45, 2.2, 0.55), masonryMat);
+    tower.position.set(px, 5.4, -6.5); barrageGroup.add(tower);
+  }
+  // Barrage roadway bridge deck & overhead gantry beam
+  const bridge = new THREE.Mesh(new THREE.BoxGeometry(24, 0.55, 3.4), roadMat);
+  bridge.position.set(0, 4.4, -6.5); bridge.castShadow = true; bridge.receiveShadow = true; barrageGroup.add(bridge);
+  const gantry = new THREE.Mesh(new THREE.BoxGeometry(24, 0.42, 0.7), gateSteelMat);
+  gantry.position.set(0, 6.45, -6.5); barrageGroup.add(gantry);
+
+  // 6 Animated Lifting Steel Barrage Gates + Animated Roaring Water Spillway Shader!
+  const spillMat = new THREE.ShaderMaterial({
+    uniforms: { uTime: waterUniforms.uTime },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `
+      uniform float uTime;
+      varying vec2 vUv;
+      void main() {
+        float flow = vUv.y * 8.0 - uTime * 9.5;
+        float streak1 = sin(vUv.x * 26.0 + sin(flow) * 1.5) * 0.5 + 0.5;
+        float streak2 = sin(vUv.x * 48.0 - uTime * 4.0 + vUv.y * 14.0) * 0.5 + 0.5;
+        float foam = smoothstep(0.25, 0.85, streak1 * 0.65 + streak2 * 0.35);
+        vec3 col = mix(vec3(0.22, 0.64, 0.78), vec3(0.88, 0.96, 0.99), foam * 0.82);
+        float edgeFade = smoothstep(0.0, 0.14, vUv.x) * smoothstep(1.0, 0.86, vUv.x) * smoothstep(1.0, 0.75, vUv.y);
+        gl_FragColor = vec4(col, edgeFade * (0.68 + foam * 0.25));
+      }
+    `,
+  });
+  for (let i = -3; i < 3; i++) {
+    const gx = (i + 0.5) * 3.4;
+    const gate = new THREE.Mesh(new THREE.BoxGeometry(2.55, 2.5, 0.25), gateSteelMat);
+    gate.position.set(gx, 0.9, -6.2); gate.castShadow = true; barrageGroup.add(gate);
+    barrageGates.push(gate);
+
+    // Sloped foaming water chute pouring underneath each open gate!
+    const spill = new THREE.Mesh(new THREE.PlaneGeometry(2.35, 5.8).rotateX(-Math.PI * 0.42), spillMat);
+    spill.position.set(gx, 0.25, -3.6);
+    spill.scale.set(1, 0.05, 1);
+    barrageGroup.add(spill);
+    barrageSpills.push(spill);
+  }
+}
+
+// ============================================================================
+// SET 4: 3D STEAMING PLATE OF ANNAM ON BANANA LEAF (Shot 15b Outro — 82.8s-89.67s)
+// ============================================================================
+const annamGroup = new THREE.Group();
+annamGroup.visible = false;
+scene.add(annamGroup);
+
+const steamWisps = [];
+{
+  // Rustic Konaseema wooden veranda table
+  const table = new THREE.Mesh(new THREE.BoxGeometry(10, 0.45, 7), new THREE.MeshStandardMaterial({ map: createWoodTexture(), roughness: 0.78 }));
+  table.position.set(0, 1.2, 0); table.receiveShadow = true; annamGroup.add(table);
+
+  // Hammered traditional brass/steel thali plate
+  const plateMat = new THREE.MeshStandardMaterial({ color: 0xd4a952, roughness: 0.28, metalness: 0.78 });
+  const plate = new THREE.Mesh(new THREE.CylinderGeometry(1.85, 1.65, 0.14, 48), plateMat);
+  plate.position.set(0, 1.50, 0.2); plate.castShadow = true; plate.receiveShadow = true; annamGroup.add(plate);
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(1.82, 0.08, 12, 48), plateMat);
+  rim.rotation.x = Math.PI / 2; rim.position.set(0, 1.58, 0.2); annamGroup.add(rim);
+
+  // Fresh emerald Konaseema banana leaf lining the plate
+  const leaf = new THREE.Mesh(new THREE.CylinderGeometry(1.62, 1.62, 0.03, 36), new THREE.MeshStandardMaterial({ color: 0x3b7d26, roughness: 0.42 }));
+  leaf.position.set(0, 1.59, 0.2); leaf.receiveShadow = true; annamGroup.add(leaf);
+
+  // Sculpted dome mound of fluffy steaming white rice (Annam) with individual rice-grain clusters!
+  const riceMat = new THREE.MeshStandardMaterial({ color: 0xfbf7ec, roughness: 0.82 });
+  const riceBase = new THREE.Mesh(new THREE.SphereGeometry(1.08, 28, 20, 0, Math.PI * 2, 0, Math.PI * 0.55), riceMat);
+  riceBase.scale.set(1.08, 0.62, 1.04); riceBase.position.set(0.0, 1.58, 0.25); riceBase.castShadow = true; riceBase.receiveShadow = true; annamGroup.add(riceBase);
+
+  // 220 instanced 3D rice grains crowning the steaming mound for crisp tactile detail
+  const grainGeo = new THREE.CapsuleGeometry(0.032, 0.085, 4, 6);
+  const grains = new THREE.InstancedMesh(grainGeo, riceMat, 220);
+  for (let i = 0; i < 220; i++) {
+    const phi = rand() * Math.PI * 2, rad = Math.sqrt(rand()) * 0.98;
+    const h = Math.sqrt(Math.max(0, 1.0 - rad * rad)) * 0.64;
+    dummy.position.set(Math.cos(phi) * rad * 1.04, 1.60 + h, 0.25 + Math.sin(phi) * rad * 1.0);
+    dummy.rotation.set(rand() * 3, rand() * 3, rand() * 3);
+    dummy.scale.set(1, 1, 1); dummy.updateMatrix(); grains.setMatrixAt(i, dummy.matrix);
+  }
+  annamGroup.add(grains);
+
+  // Golden melted ghee / dal katori bowl beside the rice
+  const katori = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.32, 0.34, 24), plateMat);
+  katori.position.set(-1.12, 1.72, -0.52); katori.castShadow = true; annamGroup.add(katori);
+  const dal = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.04, 24), new THREE.MeshStandardMaterial({ color: 0xdca024, roughness: 0.25 }));
+  dal.position.set(-1.12, 1.88, -0.52); annamGroup.add(dal);
+
+  // Rising volumetric warm steam wisps
+  const steamTex = createBokehDotTexture();
+  for (let i = 0; i < 16; i++) {
+    const sm = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.75, 0.75),
+      new THREE.MeshBasicMaterial({ map: steamTex, color: 0xfff8ec, transparent: true, opacity: 0.28, depthWrite: false, blending: THREE.AdditiveBlending })
+    );
+    sm.userData = { ox: (rand() - 0.5) * 0.9, oz: 0.25 + (rand() - 0.5) * 0.7, phase: rand() * 4.0, spd: 0.55 + rand() * 0.4 };
+    annamGroup.add(sm);
+    steamWisps.push(sm);
+  }
+}
+
+// ============================================================================
+// APPROVED HD-2D CHARACTER WITH FIXED SHADOW & WORLD-TO-LOCAL NORMAL-MAP SYNC!
+// ============================================================================
+const texLoader = new THREE.TextureLoader();
+const loadTex = (url, isColor) => new Promise((res, rej) => {
+  texLoader.load(url, (t) => {
+    t.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter;
+    res(t);
+  }, undefined, rej);
+});
+
+function createHD2DCharacter(albedoTex, normalTex, cellCol = 0, cellRow = 0, heightMeters = 2.55) {
+  const uvOff = new THREE.Vector2(cellCol * 0.25, (1 - cellRow) * 0.5);
+  const uvScale = new THREE.Vector2(0.25, 0.5);
+  const uniforms = {
+    uAlbedo: { value: albedoTex }, uNormal: { value: normalTex },
+    uUvOffset: { value: uvOff }, uUvScale: { value: uvScale },
+    uLightDir: { value: new THREE.Vector3(-0.5, 0.55, 0.65).normalize() },
+    uLightColor: { value: new THREE.Color(0xffe4b0) },
+    uAmbientColor: { value: new THREE.Color(0x5a6878) },
+    uRimDir: { value: new THREE.Vector3(0.75, 0.45, 0.2).normalize() },
+    uRimColor: { value: new THREE.Color(0xffb44c) },
+    uRimStrength: { value: 0.72 },
+    uFogColor: { value: new THREE.Color(0xd8c8a4) },
+    uFogDensity: { value: 0.012 },
+  };
+  const mat = new THREE.ShaderMaterial({
+    uniforms, transparent: false, depthWrite: true, depthTest: true, side: THREE.DoubleSide,
+    vertexShader: `
+      varying vec2 vUv; varying vec3 vWorldPos;
+      void main() { vUv = uv; vec4 wp = modelMatrix * vec4(position, 1.0); vWorldPos = wp.xyz; gl_Position = projectionMatrix * viewMatrix * wp; }
+    `,
+    fragmentShader: `
+      uniform sampler2D uAlbedo, uNormal;
+      uniform vec2 uUvOffset, uUvScale;
+      uniform vec3 uLightDir, uLightColor, uAmbientColor, uRimDir, uRimColor, uFogColor;
+      uniform float uRimStrength, uFogDensity;
+      varying vec2 vUv; varying vec3 vWorldPos;
+      void main() {
+        vec2 suv = vUv * uUvScale + uUvOffset;
+        vec4 tex = texture2D(uAlbedo, suv);
+        if (tex.a < 0.48) discard;
+        vec3 n = normalize(texture2D(uNormal, suv).rgb * 2.0 - 1.0);
+        vec3 ld = normalize(uLightDir);
+        float wrapDiff = pow(clamp(dot(n, ld) * 0.58 + 0.42, 0.0, 1.0), 1.25);
+        vec3 halfV = normalize(ld + vec3(0.0, 0.0, 1.0));
+        float spec = pow(max(dot(n, halfV), 0.0), 24.0) * 0.12;
+        float fres = pow(1.0 - clamp(n.z, 0.0, 1.0), 2.1);
+        float rimMask = clamp(dot(n, normalize(uRimDir)) * 0.5 + 0.5, 0.0, 1.0);
+        vec3 lit = tex.rgb * (uAmbientColor + uLightColor * wrapDiff * 1.08) + uLightColor * spec + uRimColor * fres * rimMask * uRimStrength;
+        float fogDist = length(cameraPosition - vWorldPos);
+        lit = mix(lit, uFogColor, clamp(1.0 - exp(-pow(fogDist * uFogDensity, 2.0)), 0.0, 0.82));
+        gl_FragColor = vec4(lit, 1.0);
+      }
+    `,
+  });
+  const depthMat = new THREE.ShaderMaterial({
+    uniforms: { uAlbedo: { value: albedoTex }, uUvOffset: { value: uvOff }, uUvScale: { value: uvScale } },
+    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `#include <packing>\nuniform sampler2D uAlbedo; uniform vec2 uUvOffset, uUvScale; varying vec2 vUv; void main(){ if(texture2D(uAlbedo, vUv*uUvScale+uUvOffset).a < 0.48) discard; gl_FragColor = packDepthToRGBA(gl_FragCoord.z); }`,
+  });
+  const geo = new THREE.PlaneGeometry(heightMeters, heightMeters);
+  geo.translate(0, heightMeters * 0.46, 0);
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.castShadow = true;
+  mesh.receiveShadow = false; // Prevents any opposite-side shadow bleeding onto the 2D character!
+  mesh.customDepthMaterial = depthMat;
+  mesh.userData = { uniforms, setCell(c, r) { uvOff.set(c * 0.25, (1 - r) * 0.5); } };
+  return mesh;
+}
+
+// CRITICAL FIX: Transforms world sunLight direction into the billboarded character's EXACT local tangent space!
+// Guarantees the lit side of Ramayya's normal map ALWAYS matches the sun & cast shadow direction, never opposite!
+const _tmpDir = new THREE.Vector3();
+const _invQ = new THREE.Quaternion();
+function syncCharLighting(charMesh, lightColHex, ambColHex, rimColHex, rimStrength = 0.78) {
+  if (!charMesh || !charMesh.visible) return;
+  charMesh.lookAt(camera.position.x, charMesh.position.y, camera.position.z);
+  _tmpDir.copy(sunLight.position).sub(charMesh.position).normalize();
+  _invQ.copy(charMesh.quaternion).invert();
+  _tmpDir.applyQuaternion(_invQ).normalize();
+  // Ensure warm front-3/4 readability even when sun is grazing, while preserving exact left/right X wrap!
+  _tmpDir.z = Math.max(0.52, Math.abs(_tmpDir.z));
+  _tmpDir.y = clamp(_tmpDir.y, 0.25, 0.78);
+  _tmpDir.normalize();
+
+  const u = charMesh.userData.uniforms;
+  u.uLightDir.value.copy(_tmpDir);
+  u.uLightColor.value.setHex(lightColHex);
+  u.uAmbientColor.value.setHex(ambColHex);
+  u.uRimDir.value.set(-_tmpDir.x, 0.45, 0.25).normalize();
+  u.uRimColor.value.setHex(rimColHex);
+  u.uRimStrength.value = rimStrength;
+  u.uFogColor.value.copy(scene.fog.color);
+  u.uFogDensity.value = scene.fog.density;
+}
+
+// ============================================================================
+// VOLUMETRIC GOD-RAYS, SOFT BOKEH MOTES & 3D MONSOON/CYCLONE RAIN
+// ============================================================================
+const rayMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+  uniforms: { uColor: { value: new THREE.Color(0xffdfa0) }, uOpacity: { value: 0.15 } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+  fragmentShader: `uniform vec3 uColor; uniform float uOpacity; varying vec2 vUv; void main(){ float e=sin(vUv.x*3.14159); float f=smoothstep(0.0,0.35,vUv.y)*smoothstep(1.0,0.15,vUv.y); gl_FragColor=vec4(uColor,e*e*f*uOpacity); }`,
+});
+const godRays = new THREE.Group();
+for (let i = 0; i < 6; i++) {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(2.6 + i * 0.35, 16), rayMat);
+  m.position.set(-7 + i * 3.2, 6.2, -7 - (i % 3) * 3.5); m.rotation.z = -0.38; m.rotation.y = 0.25; godRays.add(m);
+}
+konaseemaGroup.add(godRays);
+
+const moteCount = 240, moteBase = new Float32Array(moteCount * 3), motePos = new Float32Array(moteCount * 3);
+for (let i = 0; i < moteCount; i++) {
+  moteBase[i*3] = motePos[i*3] = (rand() - 0.5) * 24;
+  moteBase[i*3+1] = motePos[i*3+1] = 0.3 + rand() * 7.5;
+  moteBase[i*3+2] = motePos[i*3+2] = (rand() - 0.5) * 26 - 3;
+}
+const moteGeo = new THREE.BufferGeometry();
+moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
+const moteMat = new THREE.PointsMaterial({ map: createBokehDotTexture(), color: 0xffe8a8, size: 0.24, transparent: true, opacity: 0.72, blending: THREE.AdditiveBlending, depthWrite: false });
+const motes = new THREE.Points(moteGeo, moteMat);
+scene.add(motes);
+
+const rainCount = 520, rainVerts = new Float32Array(rainCount * 6), rainSeeds = [];
+for (let i = 0; i < rainCount; i++) rainSeeds.push({ x: (rand() - 0.5) * 26, y: rand() * 14, z: -18 + rand() * 28, speed: 14 + rand() * 8 });
+const rainGeo = new THREE.BufferGeometry(); rainGeo.setAttribute('position', new THREE.BufferAttribute(rainVerts, 3));
+const rainMat = new THREE.LineBasicMaterial({ color: 0xc2e6ff, transparent: true, opacity: 0.0 });
+const rainLines = new THREE.LineSegments(rainGeo, rainMat);
+scene.add(rainLines);
+
+function updateRain(t, opacity, slantX = -0.18, xMin = -15, xMax = 15) {
+  rainMat.opacity = opacity;
+  if (opacity <= 0.01) return;
+  const rv = rainGeo.attributes.position.array;
+  for (let i = 0; i < rainCount; i++) {
+    const s = rainSeeds[i];
+    if (s.x < xMin || s.x > xMax) {
+      rv[i*6+0] = rv[i*6+3] = 0; rv[i*6+1] = rv[i*6+4] = -50; rv[i*6+2] = rv[i*6+5] = 0;
+      continue;
+    }
+    const yTop = ((s.y - t * s.speed) % 14 + 14) % 14;
+    rv[i*6+0] = s.x; rv[i*6+1] = yTop; rv[i*6+2] = s.z;
+    rv[i*6+3] = s.x + slantX; rv[i*6+4] = yTop - 0.95; rv[i*6+5] = s.z;
+  }
+  rainGeo.attributes.position.needsUpdate = true;
+}
+
+// ============================================================================
+// HUD LAYER: WORD-SYNCED CAPTIONS & STORY-MATCHED DIEGETIC BADGES
+// ============================================================================
+let WORDS = [];
+const KEY_WORDS = new Set(['Konaseema','Tholakari','Dalwa','Godavari','Dowleswaram','June','1st','2','lakh','October','November','cyclones','December','Sankranti','January','February','April','May','annam','rendu','pantalu','Okkate','bhoomi','secret']);
+
+function drawPillBadge(ctx, text, subtext, x, y, alpha, accent = '#ffb84d') {
+  if (alpha <= 0.01) return;
+  ctx.save(); ctx.globalAlpha = alpha;
+  ctx.font = '800 32px "Segoe UI", sans-serif';
+  const tw = ctx.measureText(text).width;
+  const bw = Math.max(tw + 60, 230), bh = subtext ? 86 : 60;
+  ctx.fillStyle = 'rgba(14, 19, 27, 0.78)'; ctx.strokeStyle = accent; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.roundRect(x - bw/2, y - bh/2, bw, bh, 14); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#fbf5e6'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(text, x, subtext ? y - 14 : y + 1);
+  if (subtext) { ctx.font = '600 19px "Segoe UI", sans-serif'; ctx.fillStyle = accent; ctx.fillText(subtext, x, y + 19); }
+  ctx.restore();
+}
+
+const BADGE_TIMELINE = [
+  { s: 0.25, e: 3.05, t: 'OTHER REGIONS', sub: 'STRUGGLE FOR EVEN 1 CROP / YEAR', x: 0.5, y: 280, col: '#e08b46' },
+  { s: 3.50, e: 6.80, t: 'KONASEEMA DELTA', sub: 'SAME LAND • 2 HUGE PADDY CROPS', x: 0.5, y: 280, col: '#f5c249' },
+  { s: 7.25, e: 10.50, t: 'OKKATE BHOOMI → 2× HARVEST', sub: 'HOW DOES ONE FIELD DO THIS TWICE?', x: 0.5, y: 280, col: '#78d474' },
+  { s: 13.15, e: 15.80, t: 'THOLAKARI', sub: 'MONSOON • JUN–DEC', x: 0.27, y: 330, col: '#69c8ff' },
+  { s: 14.25, e: 15.80, t: 'DALWA', sub: 'SUMMER • JAN–MAY', x: 0.73, y: 330, col: '#ffc94a' },
+  { s: 16.25, e: 18.60, t: 'GODAVARI CANAL NETWORK', sub: 'THE LIFELINE OF KONASEEMA', x: 0.5, y: 280, col: '#58d4e8' },
+  { s: 18.90, e: 26.20, t: 'JUNE 1ST • DOWLESWARAM BARRAGE', sub: 'GATES OPEN → 2 LAKH ACRES', x: 0.5, y: 280, col: '#69c8ff' },
+  { s: 27.60, e: 32.30, t: 'THOLAKARI BEGINS', sub: 'MONSOON RAIN + CANAL WATER', x: 0.5, y: 280, col: '#78c8ff' },
+  { s: 33.40, e: 37.20, t: 'PACHANI SAMUDRAM', sub: 'TRANSPLANTING NAATLU IN THE RAIN', x: 0.5, y: 280, col: '#78e06c' },
+  { s: 38.20, e: 43.90, t: 'OCT–NOV CYCLONE RISK', sub: 'ONE STORM CAN FLATTEN THE CROP', x: 0.5, y: 280, col: '#ff7052' },
+  { s: 45.00, e: 50.80, t: 'DEC MIST → SANKRANTI HARVEST', sub: 'BANGARU VARI REACHES HOME', x: 0.5, y: 280, col: '#ffd25a' },
+  { s: 51.60, e: 55.90, t: 'NO RAIN... NO REST', sub: 'HOW DOES THE 2ND CROP GROW?', x: 0.5, y: 280, col: '#b8c8dc' },
+  { s: 56.80, e: 61.70, t: 'JAN–FEB ROTATIONAL WATER', sub: 'GODAVARI CANALS MAGIC', x: 0.5, y: 280, col: '#58d4e8' },
+  { s: 62.60, e: 68.80, t: 'DALWA — 2ND CROP', sub: 'CLEAR SKIES • HIGHER YIELD', x: 0.5, y: 280, col: '#ffc94a' },
+  { s: 70.10, e: 73.00, t: 'APRIL–MAY HARVEST READY', sub: 'DALWA GOLDEN PADDY', x: 0.5, y: 280, col: '#ffd45e' },
+  { s: 73.40, e: 78.00, t: '2 SEASONS • 2 CROPS', sub: 'THOLAKARI + DALWA EVERY YEAR', x: 0.5, y: 280, col: '#86e278' },
+  { s: 78.80, e: 82.40, t: 'EVERGREEN KONASEEMA', sub: 'FOREVER LUSH & ABUNDANT', x: 0.5, y: 280, col: '#ffd25a' },
+  { s: 83.20, e: 88.80, t: 'THOLAKARI OR DALWA?', sub: 'THE STORY IN EVERY GRAIN OF RICE', x: 0.5, y: 280, col: '#ffdf88' },
+];
+
+function drawHUD(t) {
+  hudCtx.clearRect(0, 0, W, H);
+  for (const b of BADGE_TIMELINE) {
+    if (t >= b.s && t <= b.e) {
+      const a = smoothstep(b.s, b.s + 0.35, t) * (1 - smoothstep(b.e - 0.35, b.e, t));
+      drawPillBadge(hudCtx, b.t, b.sub, W * b.x, b.y, a, b.col);
+    }
+  }
+  if (!WORDS.length) return;
+  let activeIdx = -1;
+  for (let i = 0; i < WORDS.length; i++) {
+    if (t >= WORDS[i].s && t <= WORDS[i].e + 0.28) activeIdx = i;
+  }
+  if (activeIdx < 0) return;
+  const lineWords = WORDS.filter(w => w.line === WORDS[activeIdx].line);
+  const localIdx = lineWords.findIndex(w => w === WORDS[activeIdx]);
+  const chunk = lineWords.slice(Math.floor(localIdx / 3) * 3, Math.floor(localIdx / 3) * 3 + 3);
+
+  hudCtx.save();
+  let fontSize = 54;
+  hudCtx.font = `800 ${fontSize}px "Segoe UI", sans-serif`;
+  hudCtx.textBaseline = 'middle';
+  const gap = 24;
+  let widths = chunk.map(c => hudCtx.measureText(c.w).width);
+  let totalW = widths.reduce((a, b) => a + b, 0) + gap * (chunk.length - 1);
+  if (totalW > 860) {
+    fontSize = Math.floor(fontSize * (860 / totalW));
+    hudCtx.font = `800 ${fontSize}px "Segoe UI", sans-serif`;
+    widths = chunk.map(c => hudCtx.measureText(c.w).width);
+    totalW = widths.reduce((a, b) => a + b, 0) + gap * (chunk.length - 1);
+  }
+  const cy = H - 355;
+  hudCtx.fillStyle = 'rgba(10, 14, 20, 0.58)';
+  hudCtx.beginPath(); hudCtx.roundRect(W/2 - totalW/2 - 34, cy - 48, totalW + 68, 96, 22); hudCtx.fill();
+
+  let curX = W/2 - totalW/2;
+  for (let i = 0; i < chunk.length; i++) {
+    const item = chunk[i], clean = item.w.replace(/[.,:?]/g, '');
+    const isCurrent = item === WORDS[activeIdx], isKey = KEY_WORDS.has(clean);
+    hudCtx.save(); hudCtx.translate(curX + widths[i]/2, cy);
+    if (isCurrent) hudCtx.scale(1.07, 1.07);
+    hudCtx.textAlign = 'center'; hudCtx.lineWidth = 8; hudCtx.strokeStyle = 'rgba(12,10,8,0.92)';
+    hudCtx.strokeText(item.w, 0, 0);
+    hudCtx.fillStyle = isKey ? '#ffc442' : (isCurrent ? '#ffffff' : '#dce3ec');
+    hudCtx.fillText(item.w, 0, 0);
+    hudCtx.restore();
+    curX += widths[i] + gap;
+  }
+  hudCtx.restore();
+}
+
+// ============================================================================
+// INITIALIZE CHARACTERS & TIMELINE
+// ============================================================================
+let ramayyaMain, ramayyaLeft, ramayyaRight, fellowFarmer1, fellowFarmer2;
+
+async function boot() {
+  try {
+    const [albedoTex, normalTex, wordsResp] = await Promise.all([
+      loadTex('/unity_hd2d_character_sheet/ramayya_sprite_sheet.png', true),
+      loadTex('/unity_hd2d_character_sheet/ramayya_sprite_sheet_normal.png', false),
+      fetch('/reel/data/words.json').then(r => r.json()),
+    ]);
+    WORDS = wordsResp;
+
+    ramayyaMain = createHD2DCharacter(albedoTex, normalTex, 0, 0, 2.55);
+    ramayyaMain.position.set(0.0, 0.30, 0.6);
+    konaseemaGroup.add(ramayyaMain);
+
+    ramayyaLeft = createHD2DCharacter(albedoTex, normalTex, 1, 0, 2.65);
+    ramayyaLeft.position.set(-1.35, -0.18, -1.8);
+    konaseemaGroup.add(ramayyaLeft);
+
+    ramayyaRight = createHD2DCharacter(albedoTex, normalTex, 1, 1, 2.65);
+    ramayyaRight.position.set(6.55, -0.18, -1.8);
+    konaseemaGroup.add(ramayyaRight);
+
+    fellowFarmer1 = createHD2DCharacter(albedoTex, normalTex, 1, 0, 2.20);
+    fellowFarmer1.position.set(-5.4, -0.32, -4.8);
+    konaseemaGroup.add(fellowFarmer1);
+
+    fellowFarmer2 = createHD2DCharacter(albedoTex, normalTex, 1, 0, 2.15);
+    fellowFarmer2.position.set(-3.2, -0.32, -7.2);
+    konaseemaGroup.add(fellowFarmer2);
+
+    window.OP.ready = true;
+    drawAt(0.0);
+  } catch (err) {
+    window.OP.bootError = String(err?.stack || err);
+    console.error(err);
+  }
+}
+
+// ============================================================================
+// FULL 89.67-SECOND 15-SHOT FRAME-EXACT CHOREOGRAPHY
+// ============================================================================
+function drawAt(t) {
+  t = clamp(t, 0, DURATION);
+
+  // Reset defaults every frame so random-access frame seeking is 100% deterministic
+  droughtGroup.visible = false;
+  konaseemaGroup.visible = false;
+  barrageGroup.visible = false;
+  annamGroup.visible = false;
+  ramayyaMain.visible = false;
+  ramayyaLeft.visible = false;
+  ramayyaRight.visible = false;
+  fellowFarmer1.visible = false;
+  fellowFarmer2.visible = false;
+  motes.visible = true;
+  hd2dPass.uniforms.uFlash.value = 0.0;
+  hd2dPass.uniforms.uFade.value = 1.0;
+  hd2dPass.uniforms.uWarmth.value = 0.08;
+  hd2dPass.uniforms.uBlurStrength.value = 2.0;
+  hd2dPass.uniforms.uFocusY.value = 0.48;
+  hd2dPass.uniforms.uFocusBand.value = 0.23;
+  waterUniforms.uTime.value = t;
+  waterUniforms.uSpeed.value = 1.0;
+  paddyWaterUniforms.uTime.value = t;
+  paddyWaterUniforms.uRainRipples.value = 0.0;
+  paddyLeft.uTime.value = t; paddyRight.uTime.value = t;
+  paddyLeft.uGoldMix.value = 0.0; paddyRight.uGoldMix.value = 1.0;
+  paddyLeft.uHeightScale.value = 1.0; paddyRight.uHeightScale.value = 1.0;
+  paddyLeft.uStormWind.value = 0.0; paddyRight.uStormWind.value = 0.0;
+  sluiceGates[0].position.y = 0.62; sluiceGates[1].position.y = 0.62;
+  rayMat.uniforms.uOpacity.value = 0.14;
+  updateRain(t, 0.0);
+
+  let palmWind = 0.055;
+  let fov = 38;
+
+  // Animate bokeh dust/pollen motes
+  const mp = moteGeo.attributes.position.array;
+  for (let i = 0; i < moteCount; i++) mp[i*3+1] = ((moteBase[i*3+1] + t * 0.28) % 7.5) + 0.3;
+  moteGeo.attributes.position.needsUpdate = true;
+
+  // --------------------------------------------------------------------------
+  // SHOT 1 (0.00 - 3.15s): PARCHED DROUGHT LAND ("Okka panta pandinchadame kastam")
+  // --------------------------------------------------------------------------
+  if (t < 3.15) {
+    droughtGroup.visible = true;
+    const u = easeInOutCubic(t / 3.15);
+    camera.position.set(lerp(-1.2, 0.4, u), lerp(1.55, 2.35, u), lerp(10.5, 4.2, u));
+    camera.lookAt(0.2, 0.35, -6.5);
+    skyUniforms.uTopColor.value.setHex(0x8e6b46); skyUniforms.uMidColor.value.setHex(0xdcb172); skyUniforms.uBotColor.value.setHex(0xf2d198);
+    scene.fog.color.setHex(0xdfb882); scene.fog.density = 0.022;
+    sunLight.color.setHex(0xffc978); sunLight.intensity = 2.6; sunLight.position.set(-16, 12, -10);
+    hemiLight.color.setHex(0xffe1b0); hemiLight.groundColor.setHex(0x5e3f24);
+    hd2dPass.uniforms.uWarmth.value = 0.22; hd2dPass.uniforms.uBlurStrength.value = 2.4;
+    hd2dPass.uniforms.uFade.value = smoothstep(0.0, 0.25, t) * (0.2 + 0.8 * (1 - smoothstep(2.95, 3.15, t)));
+  }
+  // --------------------------------------------------------------------------
+  // SHOT 2 (3.15 - 7.00s): KONASEEMA REVEAL + RAMAYYA GREETING
+  // --------------------------------------------------------------------------
+  else if (t < 7.00) {
+    konaseemaGroup.visible = true; ramayyaMain.visible = true;
+    const u = easeOutCubic((t - 3.15) / 3.85);
+    camera.position.set(lerp(4.2, 0.75, u), lerp(4.0, 2.05, u), lerp(10.6, 5.5, u));
+    camera.lookAt(lerp(1.0, 0.0, u), lerp(1.1, 1.52, u), lerp(-1.2, 0.5, u));
+    skyUniforms.uTopColor.value.setHex(0x2c6eb2); skyUniforms.uMidColor.value.setHex(0x8bc6df); skyUniforms.uBotColor.value.setHex(0xf8e2b2);
+    scene.fog.color.setHex(0xd6e2d2); scene.fog.density = 0.011;
+    // Front-upper-left sun relative to camera -> cast shadow goes cleanly back-right, face lit warmly from left!
+    sunLight.color.setHex(0xffe6b2); sunLight.intensity = 2.4; sunLight.position.set(-12, 16, 14);
+    hemiLight.color.setHex(0xc4e6ff); hemiLight.groundColor.setHex(0x4c6232);
+    ramayyaMain.position.set(0.0, 0.30, 0.6); ramayyaMain.userData.setCell(0, 0);
+    ramayyaMain.scale.set(1, 1 + Math.sin(t * 3.2) * 0.014, 1);
+    syncCharLighting(ramayyaMain, 0xffe8b8, 0x5c6a76, 0xffb84d, 0.75);
+    hd2dPass.uniforms.uFade.value = 0.2 + 0.8 * smoothstep(3.15, 3.38, t);
+  }
+  // --------------------------------------------------------------------------
+  // SHOT 3 (7.00 - 10.90s): HERO 3D ORBIT — FIXED SHADOW & SUN TRACKING!
+  // --------------------------------------------------------------------------
+  else if (t < 10.90) {
+    konaseemaGroup.visible = true; ramayyaMain.visible = true;
+    const u = easeInOutCubic((t - 7.00) / 3.90);
+    const angle = lerp(0.14, -0.74, u), rad = lerp(5.5, 6.1, u);
+    camera.position.set(Math.sin(angle) * rad, lerp(2.05, 2.48, u), 0.6 + Math.cos(angle) * rad);
+    camera.lookAt(0.0, 1.48, 0.3);
+    // Keep sun cleanly in front-upper hemisphere sweeping left -> right so cast shadow ALWAYS matches Ramayya's lit side!
+    const sx = lerp(-12, 14, u);
+    sunLight.position.set(sx, 16, 14);
+    const isWarm = smoothstep(0.30, 0.72, u);
+    sunLight.color.setHex(0xb2dcff).lerp(new THREE.Color(0xffd682), isWarm);
+    sunLight.intensity = lerp(2.15, 2.55, isWarm);
+    skyUniforms.uTopColor.value.setHex(0x2a5686).lerp(new THREE.Color(0x3a72b0), isWarm);
+    skyUniforms.uBotColor.value.setHex(0xb8d4e0).lerp(new THREE.Color(0xffd898), isWarm);
+    scene.fog.color.setHex(0xc4d6dc).lerp(new THREE.Color(0xe6d6b4), isWarm);
+    ramayyaMain.position.set(0.0, 0.30, 0.6);
+    ramayyaMain.userData.setCell(u < 0.45 ? 0 : 2, u < 0.45 ? 0 : 1);
+    ramayyaMain.scale.set(1, 1 + Math.sin(t * 3.4) * 0.014, 1);
+    syncCharLighting(ramayyaMain, isWarm > 0.5 ? 0xffdf94 : 0xbce0ff, 0x5c6b7a, isWarm > 0.5 ? 0xffc252 : 0x80d4ff, 0.85);
+  }
+  // --------------------------------------------------------------------------
+  // SHOT 4 (10.90 - 16.00s): AERIAL TILT-SHIFT SPLIT ("Tholakari, Dalwa")
+  // --------------------------------------------------------------------------
+  else if (t < 16.00) {
+    konaseemaGroup.visible = true; ramayyaLeft.visible = true; ramayyaRight.visible = true;
+    const u = easeOutCubic((t - 10.90) / 5.10);
+    fov = lerp(38, 46, u);
+    camera.position.set(lerp(2.2, 2.6, u), lerp(5.4, 7.6, u), lerp(12.2, 16.4, u));
+    camera.lookAt(2.6, 0.75, -3.2);
+    skyUniforms.uTopColor.value.setHex(0x244c7c); skyUniforms.uMidColor.value.setHex(0x7caac8); skyUniforms.uBotColor.value.setHex(0xf4d298);
+    scene.fog.color.setHex(0xc8d4cc); scene.fog.density = 0.0095;
+    sunLight.color.setHex(0xffe0a0); sunLight.intensity = 2.45; sunLight.position.set(14, 18, 14);
+    updateRain(t, smoothstep(12.8, 13.5, t) * 0.55, -0.18, -16, 1.5);
+    ramayyaLeft.position.set(-1.35, -0.18, -1.8); ramayyaLeft.userData.setCell(1, 0);
+    ramayyaRight.position.set(6.55, -0.18, -1.8); ramayyaRight.userData.setCell(1, 1);
+    syncCharLighting(ramayyaLeft, 0x9cd6ff, 0x4c6074, 0x70d4ff, 0.90);
+    syncCharLighting(ramayyaRight, 0xffe092, 0x605a4c, 0xffc64a, 0.90);
+    hd2dPass.uniforms.uBlurStrength.value = 2.7; hd2dPass.uniforms.uFocusBand.value = 0.18;
+  }
+  // --------------------------------------------------------------------------
+  // SHOT 5 (16.00 - 18.74s): GODAVARI CANAL NETWORK FLY-DOWN
+  // --------------------------------------------------------------------------
+  else if (t < 18.74) {
+    konaseemaGroup.visible = true;
+    const u = easeInOutCubic((t - 16.00) / 2.74);
+    camera.position.set(3.64, lerp(3.8, 1.85, u), lerp(11.5, -2.2, u));
+    camera.lookAt(3.64, 0.45, -14.0);
+    skyUniforms.uTopColor.value.setHex(0x2462a4); skyUniforms.uBotColor.value.setHex(0xe8e0be);
+    scene.fog.color.setHex(0xc6dad8); scene.fog.density = 0.011;
+    sunLight.color.setHex(0xffe8b8); sunLight.intensity = 2.5; sunLight.position.set(-12, 18, 12);
+    waterUniforms.uSpeed.value = 1.65;
+    rayMat.uniforms.uOpacity.value = 0.22;
+  }
+  // --------------------------------------------------------------------------
+  // SHOT 6 (18.74 - 26.80s): JUNE 1ST DOWLESWARAM BARRAGE GATES OPEN!
+  // --------------------------------------------------------------------------
+  else if (t < 26.80) {
+    barrageGroup.visible = true;
+    const u = (t - 18.74) / 8.06;
+    const gateOpen = easeInOutCubic(clamp((t - 19.6) / 3.2));
+    // Animate the 6 steel barrage gates rising + foaming turquoise waterfall surge pouring out!
+    for (let i = 0; i < barrageGates.length; i++) {
+      barrageGates[i].position.y = lerp(0.9, 3.05, gateOpen);
+      const pulse = 1.0 + Math.sin(t * 11.0 + i * 1.3) * 0.06;
+      barrageSpills[i].scale.set(1.0, lerp(0.02, 1.15 * pulse, gateOpen), 1.0);
+      barrageSpills[i].position.z = lerp(-5.8, -3.4, gateOpen);
+    }
+    waterUniforms.uSpeed.value = lerp(0.6, 2.8, gateOpen);
+    fov = 42;
+    camera.position.set(lerp(-3.5, 3.2, easeInOutCubic(u)), lerp(3.4, 5.8, u), lerp(8.5, 12.2, u));
+    camera.lookAt(0.0, lerp(1.8, 0.8, u), -5.5);
+    skyUniforms.uTopColor.value.setHex(0x2e649c); skyUniforms.uMidColor.value.setHex(0x8bbad4); skyUniforms.uBotColor.value.setHex(0xf2d9a8);
+    scene.fog.color.setHex(0xc8dad8); scene.fog.density = 0.010;
+    sunLight.color.setHex(0xffe6b2); sunLight.intensity = 2.5; sunLight.position.set(-14, 18, 16);
+    hd2dPass.uniforms.uBlurStrength.value = 1.9;
+  }
+  // --------------------------------------------------------------------------
+  // SHOT 7 (26.80 - 32.80s): FIRST MONSOON RAINDROPS ("Modati vaana chukkaltho")
+  // --------------------------------------------------------------------------
+  else if (t < 32.80) {
+    konaseemaGroup.visible = true; ramayyaMain.visible = true;
+    const u = (t - 26.80) / 6.00;
+    camera.position.set(lerp(-2.4, 1.2, easeInOutCubic(u)), lerp(2.2, 2.5, u), lerp(6.8, 5.2, u));
+    camera.lookAt(0.0, 1.4, -0.5);
+    skyUniforms.uTopColor.value.setHex(0x1f354d); skyUniforms.uMidColor.value.setHex(0x4b6880); skyUniforms.uBotColor.value.setHex(0x88a2b2);
+    scene.fog.color.setHex(0x6e8898); scene.fog.density = 0.016;
+    sunLight.color.setHex(0x9ec6e8); sunLight.intensity = 1.95; sunLight.position.set(-12, 16, 14);
+    hemiLight.color.setHex(0x88b4d8); hemiLight.groundColor.setHex(0x2e4228);
+    paddyLeft.uHeightScale.value = 0.35; paddyRight.uHeightScale.value = 0.35; paddyRight.uGoldMix.value = 0.0;
+    paddyWaterUniforms.uRainRipples.value = smoothstep(27.2, 28.8, t);
+    updateRain(t, smoothstep(27.0, 28.5, t) * 0.68, -0.22);
+    ramayyaMain.position.set(0.0, 0.30, 0.5); ramayyaMain.userData.setCell(1, 0);
+    syncCharLighting(ramayyaMain, 0xaad8ff, 0x566c80, 0x80d4ff, 0.92);
+    rayMat.uniforms.uOpacity.value = 0.04; hd2dPass.uniforms.uWarmth.value = -0.10;
+  }
+  // --------------------------------------------------------------------------
+  // SHOT 8 (32.80 - 37.60s): BURADALO NAATLU -> PACHANI SAMUDRAM (SEA OF GREEN!)
+  // --------------------------------------------------------------------------
+  else if (t < 37.60) {
+    konaseemaGroup.visible = true; ramayyaMain.visible = true; fellowFarmer1.visible = true; fellowFarmer2.visible = true;
+    const u = easeInOutCubic((t - 32.80) / 4.80);
+    // Watch the paddy visibly grow from freshly planted seedlings into a lush sea of emerald green!
+    const growth = lerp(0.32, 1.18, smoothstep(0.25, 0.95, u));
+    paddyLeft.uHeightScale.value = growth; paddyRight.uHeightScale.value = growth;
+    paddyLeft.uGoldMix.value = 0.0; paddyRight.uGoldMix.value = 0.0;
+    paddyWaterUniforms.uRainRipples.value = 0.7;
+    updateRain(t, 0.52, -0.18);
+    camera.position.set(lerp(-1.2, -4.6, u), lerp(2.1, 3.6, u), lerp(4.8, 7.6, u));
+    camera.lookAt(lerp(-3.5, -5.2, u), 1.0, -3.5);
+    skyUniforms.uTopColor.value.setHex(0x284e68); skyUniforms.uMidColor.value.setHex(0x5e8fa4); skyUniforms.uBotColor.value.setHex(0xa8c8be);
+    scene.fog.color.setHex(0x88aca4); scene.fog.density = 0.013;
+    sunLight.color.setHex(0xc8f0dc); sunLight.intensity = 2.15; sunLight.position.set(-14, 16, 14);
+    ramayyaMain.position.set(-2.6, -0.30, -1.2); ramayyaMain.userData.setCell(1, 0);
+    ramayyaMain.scale.set(1, 1 + Math.sin(t * 4.2) * 0.02, 1);
+    syncCharLighting(ramayyaMain, 0xc8f2e0, 0x526e68, 0x82e8b8, 0.85);
+    syncCharLighting(fellowFarmer1, 0xc8f2e0, 0x526e68, 0x82e8b8, 0.75);
+    syncCharLighting(fellowFarmer2, 0xc8f2e0, 0x526e68, 0x82e8b8, 0.75);
+    hd2dPass.uniforms.uWarmth.value = -0.04;
+  }
+  // --------------------------------------------------------------------------
+  // SHOT 9 (37.60 - 44.40s): OCT-NOV CYCLONE STORM + LIGHTNING + WIND BEND!
+  // --------------------------------------------------------------------------
+  else if (t < 44.40) {
+    konaseemaGroup.visible = true; ramayyaMain.visible = true;
+    const u = (t - 37.60) / 6.80;
+    const storm = smoothstep(0.0, 0.25, u);
+    palmWind = 0.28 * storm;
+    paddyLeft.uStormWind.value = storm; paddyRight.uStormWind.value = storm;
+    paddyLeft.uGoldMix.value = 0.15; paddyRight.uGoldMix.value = 0.25;
+    paddyWaterUniforms.uRainRipples.value = 1.0;
+    updateRain(t, 0.85, -1.15); // Fierce diagonal cyclone rain!
+    // Subtle camera wind shake
+    const shakeX = Math.sin(t * 22.0) * 0.05 * storm, shakeY = Math.cos(t * 17.0) * 0.04 * storm;
+    camera.position.set(lerp(1.6, -1.2, u) + shakeX, 2.25 + shakeY, lerp(5.8, 4.9, u));
+    camera.lookAt(0.0, 1.45, 0.4);
+    // Dramatic lightning flashes at 39.8s and 42.1s
+    const flash = Math.exp(-Math.pow((t - 39.8) / 0.14, 2)) * 0.55 + Math.exp(-Math.pow((t - 42.1) / 0.16, 2)) * 0.65;
+    hd2dPass.uniforms.uFlash.value = flash;
+    skyUniforms.uTopColor.value.setHex(0x111e2b); skyUniforms.uMidColor.value.setHex(0x283e50); skyUniforms.uBotColor.value.setHex(0x4b6272);
+    scene.fog.color.setHex(0x3a4f5e); scene.fog.density = 0.018;
+    sunLight.color.setHex(0x90b8d8); sunLight.intensity = 1.9 + flash * 2.5; sunLight.position.set(-14, 15, 14);
+    ramayyaMain.position.set(0.0, 0.30, 0.6); ramayyaMain.userData.setCell(0, 1); // Cell 0,1 = Cyclone Braced!
+    ramayyaMain.scale.set(1, 1 + Math.sin(t * 8.0) * 0.018, 1);
+    syncCharLighting(ramayyaMain, 0xa8d4f8, 0x526478, 0x8ad4ff, 1.15);
+    rayMat.uniforms.uOpacity.value = 0.0; hd2dPass.uniforms.uWarmth.value = -0.14;
+  }
+  // --------------------------------------------------------------------------
+  // SHOT 10 (44.40 - 51.20s): DECEMBER WINTER MIST -> SANKRANTI GOLDEN HARVEST!
+  // --------------------------------------------------------------------------
+  else if (t < 51.20) {
+    konaseemaGroup.visible = true; ramayyaMain.visible = true;
+    const u = easeInOutCubic((t - 44.40) / 6.80);
+    paddyLeft.uGoldMix.value = 1.0; paddyRight.uGoldMix.value = 1.0; // Entire Konaseema is Bangaru Vari!
+    camera.position.set(lerp(-1.4, 1.8, u), lerp(2.15, 2.35, u), lerp(5.4, 6.2, u));
+    camera.lookAt(0.0, 1.5, -0.5);
+    // Dreamy December sunrise breaking through winter mist (Chali Manchu)
+    skyUniforms.uTopColor.value.setHex(0x4a5e86); skyUniforms.uMidColor.value.setHex(0xc8a898); skyUniforms.uBotColor.value.setHex(0xffd494);
+    scene.fog.color.setHex(0xe8d4b8); scene.fog.density = lerp(0.024, 0.014, u);
+    sunLight.color.setHex(0xffcf78); sunLight.intensity = 2.55; sunLight.position.set(-14, 13, 14);
+    hemiLight.color.setHex(0xffdfb8); hemiLight.groundColor.setHex(0x645232);
+    ramayyaMain.position.set(0.0, 0.30, 0.6); ramayyaMain.userData.setCell(1, 1); // Cell 1,1 = Harvest Joy!
+    ramayyaMain.scale.set(1, 1 + Math.sin(t * 3.5) * 0.016, 1);
+    syncCharLighting(ramayyaMain, 0xffd888, 0x665e54, 0xffc052, 0.95);
+    rayMat.uniforms.uOpacity.value = 0.24; hd2dPass.uniforms.uWarmth.value = 0.16;
+  }
+  // --------------------------------------------------------------------------
+  // SHOT 11 (51.20 - 56.20s): RAIN STOPS -> RAMAYYA BACK VIEW LOOKING AT CANAL
+  // --------------------------------------------------------------------------
+  else if (t < 56.20) {
+    konaseemaGroup.visible = true; ramayyaMain.visible = true;
+    const u = easeInOutCubic((t - 51.20) / 5.00);
+    paddyLeft.uHeightScale.value = 0.22; paddyRight.uHeightScale.value = 0.22; // Harvested stubble!
+    paddyLeft.uGoldMix.value = 0.85; paddyRight.uGoldMix.value = 0.85;
+    camera.position.set(lerp(-0.4, 0.9, u), lerp(2.25, 2.55, u), lerp(5.4, 6.3, u));
+    camera.lookAt(0.45, 1.48, -0.8);
+    skyUniforms.uTopColor.value.setHex(0x5282b4); skyUniforms.uMidColor.value.setHex(0xa8cce0); skyUniforms.uBotColor.value.setHex(0xede6d2);
+    scene.fog.color.setHex(0xd8e0e2); scene.fog.density = 0.012;
+    sunLight.color.setHex(0xfff0d0); sunLight.intensity = 2.25; sunLight.position.set(12, 17, 14);
+    ramayyaMain.position.set(0.0, 0.30, 0.6); ramayyaMain.userData.setCell(3, 0); // Cell 3,0 = Back View!
+    syncCharLighting(ramayyaMain, 0xfff0d0, 0x626c76, 0xffe0a8, 0.72);
+    hd2dPass.uniforms.uWarmth.value = 0.04;
+  }
+  // --------------------------------------------------------------------------
+  // SHOT 12 (56.20 - 62.10s): JAN-FEB ROTATIONAL CANAL MAGIC (SLUICE GATES LIFT!)
+  // --------------------------------------------------------------------------
+  else if (t < 62.10) {
+    konaseemaGroup.visible = true;
+    const u = (t - 56.20) / 5.90;
+    // Alternate lifting left & right sluice shutters to visually depict rotational irrigation!
+    sluiceGates[0].position.y = 0.62 + Math.max(0, Math.sin(t * 2.2)) * 0.72;
+    sluiceGates[1].position.y = 0.62 + Math.max(0, Math.cos(t * 2.2)) * 0.72;
+    waterUniforms.uSpeed.value = 2.2;
+    paddyLeft.uHeightScale.value = 0.48; paddyRight.uHeightScale.value = 0.48;
+    paddyLeft.uGoldMix.value = 0.0; paddyRight.uGoldMix.value = 0.0;
+    camera.position.set(lerp(5.2, 2.2, easeInOutCubic(u)), lerp(3.4, 2.5, u), lerp(1.5, -3.5, u));
+    camera.lookAt(3.64, 0.75, -10.5);
+    skyUniforms.uTopColor.value.setHex(0x246eb8); skyUniforms.uMidColor.value.setHex(0x7ac4e6); skyUniforms.uBotColor.value.setHex(0xf4e8c4);
+    scene.fog.color.setHex(0xc8e0e0); scene.fog.density = 0.010;
+    sunLight.color.setHex(0xfff0c4); sunLight.intensity = 2.5; sunLight.position.set(-14, 18, 12);
+    rayMat.uniforms.uOpacity.value = 0.22;
+  }
+  // --------------------------------------------------------------------------
+  // SHOT 13 (62.10 - 69.50s): DALWA GOLDEN SUN & HIGHER YIELD!
+  // --------------------------------------------------------------------------
+  else if (t < 69.50) {
+    konaseemaGroup.visible = true; ramayyaMain.visible = true;
+    const u = easeInOutCubic((t - 62.10) / 7.40);
+    paddyLeft.uHeightScale.value = 1.15; paddyRight.uHeightScale.value = 1.25;
+    paddyLeft.uGoldMix.value = lerp(0.15, 0.65, u); paddyRight.uGoldMix.value = 1.0;
+    camera.position.set(lerp(-2.2, 2.0, u), lerp(2.1, 2.45, u), lerp(5.4, 5.8, u));
+    camera.lookAt(0.0, 1.52, 0.3);
+    // Cloudless radiant Dalwa summer sky!
+    skyUniforms.uTopColor.value.setHex(0x1c6cc4); skyUniforms.uMidColor.value.setHex(0x6ec2ec); skyUniforms.uBotColor.value.setHex(0xffe8a6);
+    scene.fog.color.setHex(0xe2e4cc); scene.fog.density = 0.0085;
+    sunLight.color.setHex(0xffe69c); sunLight.intensity = 2.7; sunLight.position.set(14, 19, 14);
+    ramayyaMain.position.set(0.0, 0.30, 0.6); ramayyaMain.userData.setCell(2, 1); // Cell 2,1 = Dalwa Sun Shield!
+    ramayyaMain.scale.set(1, 1 + Math.sin(t * 3.0) * 0.014, 1);
+    syncCharLighting(ramayyaMain, 0xffe8a2, 0x686452, 0xffcc54, 0.92);
+    rayMat.uniforms.uOpacity.value = 0.26; hd2dPass.uniforms.uWarmth.value = 0.14;
+  }
+  // --------------------------------------------------------------------------
+  // SHOT 14 (69.50 - 78.30s): APRIL-MAY HARVEST WALK -> 2-SEASON FINALE
+  // --------------------------------------------------------------------------
+  else if (t < 78.30) {
+    konaseemaGroup.visible = true;
+    if (t < 73.20) {
+      // Ramayya Side Walk along the bund carrying Kodavali sickle & golden sheaf!
+      ramayyaMain.visible = true;
+      const u = (t - 69.50) / 3.70;
+      paddyLeft.uGoldMix.value = 1.0; paddyRight.uGoldMix.value = 1.0;
+      const walkZ = lerp(2.4, -1.6, u);
+      ramayyaMain.position.set(0.0, 0.30 + Math.abs(Math.sin(t * 6.5)) * 0.06, walkZ);
+      ramayyaMain.userData.setCell(2, 0); // Cell 2,0 = Side Profile Walk!
+      camera.position.set(3.8, 2.25, walkZ + 4.4);
+      camera.lookAt(0.0, 1.48, walkZ - 0.5);
+      skyUniforms.uTopColor.value.setHex(0x2862a4); skyUniforms.uBotColor.value.setHex(0xffd28c);
+      scene.fog.color.setHex(0xe8d4b4); scene.fog.density = 0.011;
+      sunLight.color.setHex(0xffd888); sunLight.intensity = 2.55; sunLight.position.set(14, 15, walkZ + 12);
+      syncCharLighting(ramayyaMain, 0xffda8c, 0x625c4e, 0xffbc48, 0.90);
+    } else {
+      // Sweeping 2-Season Finale Aerial showing Tholakari + Dalwa side-by-side!
+      ramayyaLeft.visible = true; ramayyaRight.visible = true;
+      const u = easeOutCubic((t - 73.20) / 5.10);
+      fov = lerp(40, 46, u);
+      camera.position.set(2.4, lerp(5.2, 8.2, u), lerp(11.5, 16.8, u));
+      camera.lookAt(2.4, 0.8, -3.5);
+      skyUniforms.uTopColor.value.setHex(0x245a98); skyUniforms.uBotColor.value.setHex(0xf8da9e);
+      scene.fog.color.setHex(0xd4ded4); scene.fog.density = 0.009;
+      sunLight.color.setHex(0xffe2a2); sunLight.intensity = 2.5; sunLight.position.set(14, 18, 14);
+      updateRain(t, 0.38, -0.18, -16, 1.5);
+      ramayyaLeft.position.set(-1.35, -0.18, -1.8); ramayyaLeft.userData.setCell(1, 0);
+      ramayyaRight.position.set(6.55, -0.18, -1.8); ramayyaRight.userData.setCell(1, 1);
+      syncCharLighting(ramayyaLeft, 0xa8d8ff, 0x506274, 0x76d6ff, 0.88);
+      syncCharLighting(ramayyaRight, 0xffe096, 0x625c4c, 0xffc448, 0.88);
+      hd2dPass.uniforms.uBlurStrength.value = 2.6; hd2dPass.uniforms.uFocusBand.value = 0.18;
+    }
+  }
+  // --------------------------------------------------------------------------
+  // SHOT 15 (78.30 - 89.67s): EVERGREEN KONASEEMA -> 3D STEAMING PLATE OF ANNAM!
+  // --------------------------------------------------------------------------
+  else {
+    if (t < 82.85) {
+      konaseemaGroup.visible = true; ramayyaMain.visible = true;
+      const u = easeInOutCubic((t - 78.30) / 4.55);
+      camera.position.set(lerp(-1.4, 1.4, u), lerp(2.1, 2.5, u), lerp(5.4, 6.2, u));
+      camera.lookAt(0.0, 1.5, 0.2);
+      skyUniforms.uTopColor.value.setHex(0x2868a8); skyUniforms.uMidColor.value.setHex(0x88c2d8); skyUniforms.uBotColor.value.setHex(0xffde9e);
+      scene.fog.color.setHex(0xdce2cc); scene.fog.density = 0.010;
+      sunLight.color.setHex(0xffe29c); sunLight.intensity = 2.55; sunLight.position.set(-12, 16, 14);
+      ramayyaMain.position.set(0.0, 0.30, 0.6); ramayyaMain.userData.setCell(0, 0);
+      syncCharLighting(ramayyaMain, 0xffe4a8, 0x626860, 0xffbe4a, 0.85);
+      hd2dPass.uniforms.uFade.value = 1.0 - smoothstep(82.45, 82.85, t) * 0.82;
+    } else {
+      // Intimate 3D Steaming Plate of Annam on Banana Leaf overlooking golden bokeh Konaseema!
+      annamGroup.visible = true;
+      konaseemaGroup.visible = true; // Soft golden Konaseema paddy fields visible in distant bokeh!
+      const u = easeOutCubic((t - 82.85) / 6.82);
+      camera.position.set(lerp(-0.8, 0.7, u), lerp(4.75, 4.15, u), lerp(6.4, 5.45, u));
+      camera.lookAt(0.0, 1.65, 0.1);
+      skyUniforms.uTopColor.value.setHex(0x365c8a); skyUniforms.uMidColor.value.setHex(0xc4a488); skyUniforms.uBotColor.value.setHex(0xffd288);
+      scene.fog.color.setHex(0xe8cfa4); scene.fog.density = 0.015;
+      sunLight.color.setHex(0xffd896); sunLight.intensity = 2.5; sunLight.position.set(-8, 12, 8);
+      for (const sm of steamWisps) {
+        const cy = ((t * sm.userData.spd + sm.userData.phase) % 2.4);
+        sm.position.set(sm.userData.ox + Math.sin(t * 1.4 + sm.userData.phase) * 0.14, 1.95 + cy * 0.72, sm.userData.oz);
+        sm.scale.setScalar(0.55 + cy * 0.45);
+        sm.material.opacity = Math.sin((cy / 2.4) * Math.PI) * 0.30;
+        sm.lookAt(camera.position);
+      }
+      hd2dPass.uniforms.uFocusY.value = 0.50; hd2dPass.uniforms.uFocusBand.value = 0.24; hd2dPass.uniforms.uBlurStrength.value = 2.4;
+      hd2dPass.uniforms.uWarmth.value = 0.15;
+      hd2dPass.uniforms.uFade.value = (0.18 + 0.82 * smoothstep(82.85, 83.25, t)) * (1.0 - smoothstep(88.90, 89.67, t));
+    }
+  }
+
+  // Update palm wind sway & FOV
+  for (const p of palms) {
+    const cr = p.userData.crown;
+    cr.rotation.z = Math.sin(t * (1.5 + palmWind * 12) + p.userData.phase) * palmWind + (palmWind > 0.15 ? 0.22 : 0);
+    cr.rotation.x = Math.cos(t * 1.2 + p.userData.phase) * (palmWind * 0.6);
+  }
+  if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
+
+  composer.render();
+  drawHUD(t);
+}
+
+function captureFrame(t, quality = 0.91) {
+  drawAt(t);
+  outCtx.clearRect(0, 0, W, H);
+  outCtx.drawImage(glCanvas, 0, 0);
+  outCtx.drawImage(hudCanvas, 0, 0);
+  return outCanvas.toDataURL('image/jpeg', quality);
+}
+
+window.OP = { ready: false, bootError: null, duration: () => DURATION, draw: drawAt, frame: captureFrame };
+boot();
+</script>
+</body>
+</html>

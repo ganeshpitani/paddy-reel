@@ -1,0 +1,1332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Konaseema PCG + Multi-Character HD-2D Reel (89.67s)</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 1080px; height: 1920px; overflow: hidden; background: #0d1117; font-family: 'Segoe UI', system-ui, sans-serif; }
+  #stage { position: relative; width: 1080px; height: 1920px; }
+  #gl, #hud { position: absolute; inset: 0; width: 1080px; height: 1920px; display: block; }
+  #hud { pointer-events: none; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/reel/vendor/three.module.js",
+    "three/addons/": "/reel/vendor/addons/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="stage">
+  <canvas id="gl" width="1080" height="1920"></canvas>
+  <canvas id="hud" width="1080" height="1920"></canvas>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const W = 1080, H = 1920, DURATION = 89.67;
+const glCanvas = document.getElementById('gl'), hudCanvas = document.getElementById('hud');
+const hudCtx = hudCanvas.getContext('2d');
+const outCanvas = document.createElement('canvas'); outCanvas.width = W; outCanvas.height = H;
+const outCtx = outCanvas.getContext('2d');
+
+function mulberry32(seed) {
+  return function() {
+    let t = seed += 0x6D2B79F5;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rand = mulberry32(20261216);
+const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
+const lerp = (a, b, t) => a + (b - a) * t;
+const smoothstep = (e0, e1, x) => { const t = clamp((x - e0) / (e1 - e0)); return t * t * (3 - 2 * t); };
+const easeOutCubic = (t) => 1 - Math.pow(1 - clamp(t), 3);
+const easeInOutCubic = (t) => { t = clamp(t); return t < 0.5 ? 4*t*t*t : 1 - Math.pow(-2*t + 2, 3)/2; };
+
+// ============================================================================
+// PROCEDURAL PBR TEXTURES
+// ============================================================================
+function createCrackedClayTextures() {
+  const S = 512, colC = document.createElement('canvas'), bmpC = document.createElement('canvas');
+  colC.width = bmpC.width = S; colC.height = bmpC.height = S;
+  const cc = colC.getContext('2d'), bc = bmpC.getContext('2d'), rng = mulberry32(9912);
+  const pts = Array.from({ length: 42 }, () => ({ x: rng() * S, y: rng() * S }));
+  const ci = cc.createImageData(S, S), bi = bc.createImageData(S, S);
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    let d1 = 1e9, d2 = 1e9, id1 = 0;
+    for (let i = 0; i < pts.length; i++) {
+      let dx = Math.abs(x - pts[i].x); if (dx > S*0.5) dx = S - dx;
+      let dy = Math.abs(y - pts[i].y); if (dy > S*0.5) dy = S - dy;
+      const d = Math.hypot(dx, dy);
+      if (d < d1) { d2 = d1; d1 = d; id1 = i; } else if (d < d2) d2 = d;
+    }
+    const edge = d2 - d1, crack = smoothstep(0, 7.5, edge), curl = smoothstep(6, 26, edge);
+    const grain = (Math.sin(x*0.37 + y*0.21)*0.5 + 0.5)*14, tint = ((id1*37)%19) - 9, idx = (y*S + x)*4;
+    ci.data[idx]   = clamp(58 + crack*(132+tint) - (1-curl)*18 + grain, 0, 255);
+    ci.data[idx+1] = clamp(40 + crack*(94+tint*0.7) - (1-curl)*14 + grain*0.8, 0, 255);
+    ci.data[idx+2] = clamp(26 + crack*(56+tint*0.4) - (1-curl)*10 + grain*0.5, 0, 255);
+    ci.data[idx+3] = 255;
+    bi.data[idx] = bi.data[idx+1] = bi.data[idx+2] = clamp(crack*215 + curl*35, 0, 255); bi.data[idx+3] = 255;
+  }
+  cc.putImageData(ci, 0, 0); bc.putImageData(bi, 0, 0);
+  const map = new THREE.CanvasTexture(colC); map.wrapS = map.wrapT = THREE.RepeatWrapping; map.repeat.set(6,6); map.colorSpace = THREE.SRGBColorSpace;
+  const bump = new THREE.CanvasTexture(bmpC); bump.wrapS = bump.wrapT = THREE.RepeatWrapping; bump.repeat.set(6,6);
+  return { map, bump };
+}
+
+function createStoneTexture() {
+  const S = 256, c = document.createElement('canvas'); c.width = c.height = S; const g = c.getContext('2d');
+  g.fillStyle = '#8b8579'; g.fillRect(0, 0, S, S); const rng = mulberry32(7721);
+  for (let r = 0; r < 8; r++) for (let col = -1; col < 5; col++) {
+    const sh = 116 + Math.floor(rng()*38); g.fillStyle = `rgb(${sh},${sh-4},${sh-12})`;
+    g.fillRect(col*64 + (r%2)*32 + 2, r*32 + 2, 60, 28);
+  }
+  const mg = g.createLinearGradient(0, S*0.55, 0, S); mg.addColorStop(0, 'rgba(42,74,38,0)'); mg.addColorStop(1, 'rgba(34,62,32,0.62)');
+  g.fillStyle = mg; g.fillRect(0, S*0.55, S, S*0.45);
+  const tex = new THREE.CanvasTexture(c); tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.colorSpace = THREE.SRGBColorSpace; return tex;
+}
+
+function createBokehDotTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d');
+  const rg = g.createRadialGradient(32, 32, 2, 32, 32, 30);
+  rg.addColorStop(0, 'rgba(255,248,210,1)'); rg.addColorStop(0.45, 'rgba(255,224,140,0.65)'); rg.addColorStop(1, 'rgba(255,210,100,0)');
+  g.fillStyle = rg; g.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c);
+}
+
+function createWoodTexture() {
+  const S = 256, c = document.createElement('canvas'); c.width = c.height = S; const g = c.getContext('2d');
+  for (let y = 0; y < S; y += 3) { const v = Math.sin(y*0.12)*14; g.fillStyle = `rgb(${92+v},${58+v*0.7},${33+v*0.4})`; g.fillRect(0, y, S, 3); }
+  const tex = new THREE.CanvasTexture(c); tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.colorSpace = THREE.SRGBColorSpace; return tex;
+}
+
+// ============================================================================
+// RENDERER & HD-2D POST-PROCESSING
+// ============================================================================
+const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: true });
+renderer.setSize(W, H, false); renderer.setPixelRatio(1);
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.08;
+
+const scene = new THREE.Scene();
+scene.fog = null; // ZERO FOG — crystal-clear, natural Konaseema visuals!
+const camera = new THREE.PerspectiveCamera(38, W / H, 0.2, 260);
+
+const composer = new EffectComposer(renderer);
+composer.setSize(W, H);
+composer.addPass(new RenderPass(scene, camera));
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(W, H), 0.10, 0.35, 0.90));
+
+const hd2dPass = new ShaderPass({
+  uniforms: {
+    tDiffuse: { value: null }, uResolution: { value: new THREE.Vector2(W, H) },
+    uFocusY: { value: 0.48 }, uFocusBand: { value: 0.23 }, uBlurStrength: { value: 1.9 },
+    uWarmth: { value: 0.08 }, uVignette: { value: 0.28 }, uFade: { value: 1.0 }, uFlash: { value: 0.0 },
+  },
+  vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse; uniform vec2 uResolution;
+    uniform float uFocusY, uFocusBand, uBlurStrength, uWarmth, uVignette, uFade, uFlash;
+    varying vec2 vUv;
+    void main() {
+      float dist = max(0.0, abs(vUv.y - uFocusY) - uFocusBand);
+      float coc = clamp(dist * 3.2, 0.0, 1.0) * uBlurStrength;
+      vec2 texel = 1.0 / uResolution;
+      vec3 col = texture2D(tDiffuse, vUv).rgb;
+      if (coc > 0.05) {
+        vec3 acc = col * 1.4; float wSum = 1.4;
+        for (int i = 0; i < 12; i++) {
+          float ang = float(i) * 0.52359877;
+          acc += texture2D(tDiffuse, clamp(vUv + vec2(cos(ang), sin(ang))*texel*coc*2.2, 0.002, 0.998)).rgb;
+          acc += texture2D(tDiffuse, clamp(vUv + vec2(cos(ang+0.26), sin(ang+0.26))*texel*coc*4.0, 0.002, 0.998)).rgb * 0.7;
+          wSum += 1.7;
+        }
+        col = acc / wSum;
+      }
+      col.r *= (1.0 + uWarmth * 0.40); col.g *= (1.0 + uWarmth * 0.14); col.b *= (1.0 - uWarmth * 0.30);
+      col += vec3(0.86, 0.93, 1.0) * uFlash;
+      vec2 vc = vUv - 0.5; col *= clamp(1.0 - dot(vc, vc) * uVignette * 2.0, 0.48, 1.0);
+      gl_FragColor = vec4(col * uFade, 1.0);
+    }
+  `,
+});
+composer.addPass(hd2dPass);
+composer.addPass(new OutputPass());
+
+// ============================================================================
+// DYNAMIC RAYLEIGH/MIE SKY + RAYMARCHED 3D VOLUMETRIC CLOUDS SHADER!
+// ============================================================================
+const skyUniforms = {
+  uTime: { value: 0 },
+  uTopColor: { value: new THREE.Color(0x2864a8) },
+  uMidColor: { value: new THREE.Color(0x88bed8) },
+  uBotColor: { value: new THREE.Color(0xf6dba6) },
+  uSunDir: { value: new THREE.Vector3(-0.45, 0.38, -0.80).normalize() },
+  uSunColor: { value: new THREE.Color(0xffe4a4) },
+  uCloudCover: { value: 0.48 },   // 0.05 = cloudless Dalwa, 0.85 = dense monsoon/cyclone!
+  uCloudDark: { value: 0.25 },    // 0.15 = bright cotton cumulus, 0.85 = dark thunderhead bellies!
+  uCloudSpeed: { value: 0.18 },
+};
+const skyDome = new THREE.Mesh(
+  new THREE.SphereGeometry(200, 36, 24),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, uniforms: skyUniforms,
+    vertexShader: `varying vec3 vDir; void main(){ vDir=normalize(position); gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+    fragmentShader: `
+      uniform float uTime, uCloudCover, uCloudDark, uCloudSpeed;
+      uniform vec3 uTopColor, uMidColor, uBotColor, uSunDir, uSunColor;
+      varying vec3 vDir;
+
+      float hash(vec3 p) {
+        p = fract(p * 0.3183099 + 0.1); p *= 17.0;
+        return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+      }
+      float noise3(vec3 x) {
+        vec3 i = floor(x), f = fract(x);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(mix(hash(i+vec3(0,0,0)), hash(i+vec3(1,0,0)), f.x), mix(hash(i+vec3(0,1,0)), hash(i+vec3(1,1,0)), f.x), f.y),
+          mix(mix(hash(i+vec3(0,0,1)), hash(i+vec3(1,0,1)), f.x), mix(hash(i+vec3(0,1,1)), hash(i+vec3(1,1,1)), f.x), f.y), f.z
+        );
+      }
+      float fbm(vec3 p) {
+        float v = 0.0, a = 0.5;
+        for (int i = 0; i < 4; i++) { v += a * noise3(p); p = p * 2.06 + vec3(1.7, 9.2, 4.3); a *= 0.5; }
+        return v;
+      }
+
+      void main() {
+        vec3 d = normalize(vDir);
+        float h = clamp(d.y, 0.0, 1.0);
+        vec3 sky = mix(uBotColor, uMidColor, smoothstep(0.0, 0.28, h));
+        sky = mix(sky, uTopColor, smoothstep(0.22, 0.85, h));
+
+        // Rayleigh/Mie solar disc & atmospheric scattering halo
+        vec3 sd = normalize(uSunDir);
+        float sunAmt = max(dot(d, sd), 0.0);
+        sky += uSunColor * pow(sunAmt, 10.0) * 0.45 + uSunColor * pow(sunAmt, 120.0) * 1.4;
+
+        // 3D Volumetric Cloud Raymarcher (10-step layered volume with sun silver-lining!)
+        if (d.y > 0.03 && uCloudCover > 0.02) {
+          vec3 wind = vec3(uTime * uCloudSpeed, 0.0, uTime * uCloudSpeed * 0.4);
+          float trans = 1.0;
+          vec3 cloudLight = vec3(0.0);
+          float baseH = 1.8, topH = 4.2;
+          float tMin = baseH / max(d.y, 0.08);
+          float tMax = topH / max(d.y, 0.08);
+          float dt = (tMax - tMin) / 10.0;
+
+          for (int i = 0; i < 10; i++) {
+            float tm = tMin + (float(i) + 0.5) * dt;
+            vec3 p = d * tm * 0.42 + wind;
+            float layerFrac = float(i) / 10.0;
+            float verticalMask = smoothstep(0.0, 0.25, layerFrac) * smoothstep(1.0, 0.55, layerFrac);
+            float n = fbm(p);
+            float dens = clamp((n - (1.0 - uCloudCover * 0.82)) * 2.6, 0.0, 1.0) * verticalMask;
+
+            if (dens > 0.01) {
+              // Directional self-shadow sample toward sun for 3D volumetric depth!
+              float nSun = fbm(p + sd * 0.35);
+              float shadow = clamp((nSun - (1.0 - uCloudCover * 0.82)) * 2.2, 0.0, 1.0);
+              float silver = pow(sunAmt, 6.0) * 0.65 * (1.0 - shadow * 0.7);
+              vec3 darkCol = mix(uMidColor * 0.55, vec3(0.14, 0.18, 0.24), uCloudDark);
+              vec3 brightCol = mix(vec3(0.98, 0.97, 0.94), uSunColor, 0.45);
+              vec3 cCol = mix(darkCol, brightCol, clamp(0.28 + layerFrac * 0.62 - shadow * 0.48, 0.0, 1.0)) + uSunColor * silver;
+
+              float alpha = 1.0 - exp(-dens * 0.72);
+              cloudLight += trans * cCol * alpha;
+              trans *= (1.0 - alpha);
+              if (trans < 0.04) break;
+            }
+          }
+          // Horizon aerial perspective blend so clouds fade smoothly into distant mist
+          float horizFade = smoothstep(0.03, 0.22, d.y);
+          sky = mix(sky, cloudLight + sky * trans, horizFade);
+        }
+
+        gl_FragColor = vec4(sky, 1.0);
+      }
+    `,
+  })
+);
+scene.add(skyDome);
+
+const hemiLight = new THREE.HemisphereLight(0xbbe0ff, 0x4c5832, 0.80);
+scene.add(hemiLight);
+const sunLight = new THREE.DirectionalLight(0xffe1a8, 2.35);
+sunLight.position.set(-14, 18, 12);
+sunLight.castShadow = true; sunLight.shadow.mapSize.set(2048, 2048);
+sunLight.shadow.camera.near = 2; sunLight.shadow.camera.far = 85;
+const sc = 26;
+sunLight.shadow.camera.left = -sc; sunLight.shadow.camera.right = sc; sunLight.shadow.camera.top = sc; sunLight.shadow.camera.bottom = -sc;
+sunLight.shadow.bias = -0.0012; sunLight.shadow.normalBias = 0.04;
+scene.add(sunLight);
+
+const dummy = new THREE.Object3D();
+const stoneTex = createStoneTexture();
+
+// ============================================================================
+// SET 1: PARCHED DROUGHT LAND (Shot 1)
+// ============================================================================
+const droughtGroup = new THREE.Group(); scene.add(droughtGroup);
+{
+  const clayTex = createCrackedClayTextures();
+  const g = new THREE.PlaneGeometry(70, 70, 64, 64).rotateX(-Math.PI / 2);
+  const pos = g.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), z = pos.getZ(i);
+    pos.setY(i, -0.75 * Math.exp(-Math.pow((x - Math.sin(z*0.14)*1.6)/2.2, 2)) + Math.sin(x*0.25)*Math.cos(z*0.22)*0.22);
+  }
+  g.computeVertexNormals();
+  const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ map: clayTex.map, bumpMap: clayTex.bump, bumpScale: 0.38, roughness: 0.94 }));
+  m.receiveShadow = true; droughtGroup.add(m);
+
+  // Barren gnarled tree & dry clay clods
+  const t = new THREE.Group(), bm = new THREE.MeshStandardMaterial({ color: 0x563d28, roughness: 0.95 });
+  for (const [x,y,z,rx,rz,l,rb,rt] of [[0,1.4,0,0.05,0.08,2.8,0.24,0.14],[-0.65,3.1,0.1,0.1,0.58,1.9,0.13,0.05],[0.58,2.95,-0.1,-0.1,-0.52,1.7,0.12,0.04],[-1.25,3.85,0.15,0.05,0.95,1.1,0.05,0.02],[1.15,3.65,-0.15,-0.05,-0.88,1.0,0.05,0.02]]) {
+    const b = new THREE.Mesh(new THREE.CylinderGeometry(rt,rb,l,6), bm); b.position.set(x,y,z); b.rotation.set(rx,0,rz); b.castShadow = true; t.add(b);
+  }
+  t.position.set(2.4, -0.1, -7.2); droughtGroup.add(t);
+}
+
+// ============================================================================
+// SET 2: UNREAL-STYLE PCG KONASEEMA VALLEY (Heightmap + Slope/Height Scatter Graph!)
+// Winding Godavari River, Riverbank Boulders, Dense Tropical Forest, Foothills & Paddy!
+// ============================================================================
+const konaseemaGroup = new THREE.Group(); scene.add(konaseemaGroup);
+
+// Winding river center spline & signed-distance function
+function riverCenterX(z) {
+  return 3.55 + Math.sin(z * 0.095) * 1.15 + Math.cos(z * 0.05) * 0.45;
+}
+function riverSDF(x, z) {
+  return x - riverCenterX(z); // 0 at river centerline; river half-width ~ 1.85m
+}
+
+// Continuous PCG Terrain Height Function: River bed + Bund ridge + Flat Paddy Basins + Distant Forest Foothills!
+function pcgHeight(x, z) {
+  const rd = Math.abs(riverSDF(x, z));
+  // 1. Carve winding Godavari River channel
+  const riverCarve = -0.88 * (1.0 - smoothstep(1.35, 2.55, rd));
+  // 2. Elevated natural walking bund ridge along the left bank of the river (x around -0.1 to 1.4)
+  const bundDist = Math.abs(x - (riverCenterX(z) - 3.4));
+  const bundRidge = 0.44 * (1.0 - smoothstep(0.85, 2.05, bundDist));
+  // 3. Rolling Eastern Ghats / Konaseema Forest Foothills rising beyond z < -22 or |x| > 16
+  const hillBack = smoothstep(-18, -52, z) * (7.5 + 3.2 * Math.sin(x * 0.14) + 2.4 * Math.cos(x * 0.07 + z * 0.09));
+  const hillSide = smoothstep(14, 38, Math.abs(x)) * (4.5 + 2.0 * Math.sin(z * 0.12 + x * 0.1));
+  // 4. Subtle organic alluvial micro-undulation
+  const micro = (Math.sin(x * 0.35 + z * 0.28) * 0.07 + Math.cos(x * 0.22 - z * 0.31) * 0.05) * smoothstep(2.0, 6.0, rd);
+  return -0.34 + riverCarve + bundRidge + hillBack + hillSide + micro;
+}
+
+function pcgSlope(x, z) {
+  const e = 0.35;
+  const hx = (pcgHeight(x + e, z) - pcgHeight(x - e, z)) / (2 * e);
+  const hz = (pcgHeight(x, z + e) - pcgHeight(x, z - e)) / (2 * e);
+  return Math.hypot(hx, hz);
+}
+
+// Build 150x150 Continuous PCG Terrain Mesh with Height/Slope Vertex-Color Splatting!
+{
+  const geo = new THREE.PlaneGeometry(110, 120, 150, 150);
+  geo.rotateX(-Math.PI / 2);
+  const pos = geo.attributes.position;
+  const colors = new Float32Array(pos.count * 3);
+  const cSilt = new THREE.Color(0x463d2d), cRock = new THREE.Color(0x6e6a60), cBund = new THREE.Color(0x9c7b52);
+  const cGrass = new THREE.Color(0x4a6f2e), cForest = new THREE.Color(0x284e22), cOut = new THREE.Color();
+
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), z = pos.getZ(i) - 16;
+    pos.setZ(i, z);
+    const h = pcgHeight(x, z);
+    pos.setY(i, h);
+    const sl = pcgSlope(x, z);
+    const bundDist = Math.abs(x - (riverCenterX(z) - 3.4));
+
+    // Slope/Height material blending rules (Unreal Landscape Auto-Material!)
+    cOut.copy(cGrass);
+    if (h < -0.18) cOut.lerp(cSilt, smoothstep(-0.18, -0.55, h));
+    if (bundDist < 1.35 && h > -0.05) cOut.lerp(cBund, 1.0 - smoothstep(0.4, 1.35, bundDist));
+    if (sl > 0.24) cOut.lerp(cRock, smoothstep(0.24, 0.58, sl));
+    if (h > 1.8) cOut.lerp(cForest, smoothstep(1.8, 6.5, h));
+    colors[i*3] = cOut.r; colors[i*3+1] = cOut.g; colors[i*3+2] = cOut.b;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  const terrain = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.90 }));
+  terrain.receiveShadow = true; terrain.castShadow = true;
+  konaseemaGroup.add(terrain);
+}
+
+// Custom GLSL Animated Winding Godavari River Water
+const waterUniforms = {
+  uTime: { value: 0 }, uSpeed: { value: 1.0 },
+  uDeepColor: { value: new THREE.Color(0x145872) }, uShallowColor: { value: new THREE.Color(0x36a2b4) },
+  uSunDir: { value: new THREE.Vector3(-0.5, 0.65, 0.5).normalize() }, uSunColor: { value: new THREE.Color(0xfff0c0) },
+};
+const canalWaterMat = new THREE.ShaderMaterial({
+  uniforms: waterUniforms, transparent: true,
+  vertexShader: `
+    uniform float uTime, uSpeed; varying vec2 vUv; varying vec3 vWorldPos;
+    void main() {
+      vUv = uv; vec3 p = position;
+      p.y += sin(p.z * 2.0 - uTime * 3.8 * uSpeed + p.x * 1.4) * 0.032;
+      vec4 wp = modelMatrix * vec4(p, 1.0); vWorldPos = wp.xyz;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `,
+  fragmentShader: `
+    uniform float uTime, uSpeed; uniform vec3 uDeepColor, uShallowColor, uSunDir, uSunColor;
+    varying vec2 vUv; varying vec3 vWorldPos;
+    float wave(vec2 p) {
+      float t = uTime * uSpeed;
+      return sin(p.x*4.0+p.y*2.4-t*4.0)*0.5 + sin(p.x*7.5-p.y*5.0-t*5.4)*0.3 + cos(p.x*11.5+p.y*7.8-t*6.2)*0.2;
+    }
+    void main() {
+      vec2 p = vWorldPos.xz * 0.62;
+      float w = wave(p), w2 = wave(p + vec2(0.08, 0.08));
+      vec3 n = normalize(vec3((w - w2)*1.4, 1.0, (w - w2)*1.8));
+      vec3 v = normalize(cameraPosition - vWorldPos);
+      float fres = pow(1.0 - max(dot(n, v), 0.0), 3.0);
+      vec3 col = mix(uDeepColor, uShallowColor, 0.45 + w*0.22 + fres*0.45);
+      vec3 h = normalize(normalize(uSunDir) + v);
+      col += uSunColor * pow(max(dot(n, h), 0.0), 64.0) * 1.65;
+      float streak = smoothstep(0.75, 0.96, sin(vWorldPos.x*4.5 + w*1.8) * sin(vWorldPos.z*1.7 - uTime*5.0*uSpeed));
+      col = mix(col, vec3(0.92, 0.97, 0.98), clamp(streak * 0.34, 0.0, 0.65));
+      gl_FragColor = vec4(col, 0.88);
+    }
+  `,
+});
+// Continuous water plane sitting neatly inside the carved Godavari river bed!
+const riverWater = new THREE.Mesh(new THREE.PlaneGeometry(58, 96, 36, 96).rotateX(-Math.PI / 2), canalWaterMat);
+riverWater.position.set(2.0, -0.42, -16);
+konaseemaGroup.add(riverWater);
+
+// PCG RULE 1: SCATTER RIVERBANK BOULDERS & MOSSY ROCKS (Driven by Slope + River SDF!)
+{
+  const rockGeo = new THREE.DodecahedronGeometry(0.45, 1);
+  // Perturb vertices organically so boulders look sculpted, not spherical
+  const rp = rockGeo.attributes.position;
+  for (let i = 0; i < rp.count; i++) {
+    const vx = rp.getX(i), vy = rp.getY(i), vz = rp.getZ(i);
+    const k = 0.82 + 0.34 * Math.sin(vx * 5.2 + vy * 3.8) * Math.cos(vz * 4.5);
+    rp.setXYZ(i, vx * k * 1.2, vy * k * 0.72, vz * k);
+  }
+  rockGeo.computeVertexNormals();
+  const rockMat = new THREE.MeshStandardMaterial({ color: 0x7a766c, roughness: 0.88, flatShading: true });
+  const boulders = new THREE.InstancedMesh(rockGeo, rockMat, 360);
+  boulders.castShadow = true; boulders.receiveShadow = true;
+  let placed = 0;
+  for (let tries = 0; tries < 2400 && placed < 360; tries++) {
+    const z = lerp(-32, 14, rand());
+    const side = rand() > 0.5 ? 1 : -1;
+    const x = riverCenterX(z) + side * lerp(1.55, 3.1, rand());
+    const h = pcgHeight(x, z), sl = pcgSlope(x, z);
+    const bundDist = Math.abs(x - (riverCenterX(z) - 3.4));
+    if (sl > 0.16 && h > -0.65 && h < 0.75 && bundDist > 2.05) {
+      dummy.position.set(x, h - 0.08, z);
+      dummy.rotation.set(rand() * 1.2, rand() * Math.PI * 2, rand() * 1.2);
+      const s = 0.45 + rand() * 1.35;
+      dummy.scale.set(s * (0.8 + rand() * 0.5), s * (0.55 + rand() * 0.5), s * (0.8 + rand() * 0.5));
+      dummy.updateMatrix(); boulders.setMatrixAt(placed++, dummy.matrix);
+    }
+  }
+  boulders.count = placed;
+  konaseemaGroup.add(boulders);
+}
+
+// PCG RULE 2: SCATTER DENSE TROPICAL FOREST TREES ON ELEVATED RIDGES & FOOTHILLS!
+{
+  // Trunk + multi-lobe organic canopy merged into instanced forest groups
+  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c422c, roughness: 0.92 });
+  const leafMat = new THREE.MeshStandardMaterial({ color: 0x2f6824, roughness: 0.76, flatShading: true });
+  const forestCount = 135;
+  const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.18, 0.34, 2.8, 6).translate(0, 1.4, 0), trunkMat, forestCount);
+  const crowns1 = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1.75, 1), leafMat, forestCount);
+  const crowns2 = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1.35, 1), new THREE.MeshStandardMaterial({ color: 0x3e7e2c, roughness: 0.74, flatShading: true }), forestCount);
+  trunks.castShadow = crowns1.castShadow = crowns2.castShadow = true;
+  crowns1.receiveShadow = crowns2.receiveShadow = true;
+
+  let placed = 0;
+  for (let tries = 0; tries < 2000 && placed < forestCount; tries++) {
+    const x = lerp(-42, 42, rand()), z = lerp(-56, 8, rand());
+    const h = pcgHeight(x, z), sl = pcgSlope(x, z), rd = Math.abs(riverSDF(x, z));
+    // PCG Rule: Forest grows on elevated ridges/foothills (h > 0.35) or outer valley edges, never in river or flat inner paddy!
+    const isOuterForest = (z < -18 || Math.abs(x) > 15.5);
+    if (isOuterForest && rd > 3.2 && sl < 0.55 && h > -0.1) {
+      const s = 0.85 + rand() * 1.45;
+      dummy.position.set(x, h - 0.15, z); dummy.rotation.set(0, rand() * Math.PI * 2, (rand() - 0.5) * 0.08);
+      dummy.scale.set(s, s, s); dummy.updateMatrix(); trunks.setMatrixAt(placed, dummy.matrix);
+
+      dummy.position.set(x, h + 2.8 * s, z); dummy.scale.set(s * 1.1, s * 0.85, s * 1.1);
+      dummy.updateMatrix(); crowns1.setMatrixAt(placed, dummy.matrix);
+
+      dummy.position.set(x + 0.65 * s, h + 3.4 * s, z - 0.4 * s); dummy.scale.set(s * 0.9, s * 0.78, s * 0.9);
+      dummy.updateMatrix(); crowns2.setMatrixAt(placed, dummy.matrix);
+      placed++;
+    }
+  }
+  trunks.count = crowns1.count = crowns2.count = placed;
+  konaseemaGroup.add(trunks, crowns1, crowns2);
+}
+
+// PCG RULE 3: CURVED KONASEEMA COCONUT PALM GROVES ALONG ELEVATED BUNDS & RIDGES!
+function createCoconutPalm(height = 7.2, curveAmt = 1.1, curveAngle = 0) {
+  const palm = new THREE.Group();
+  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x765b44, roughness: 0.92 });
+  const frondMat = new THREE.MeshStandardMaterial({ color: 0x3b7a2a, roughness: 0.68, side: THREE.DoubleSide });
+  const cocoMat = new THREE.MeshStandardMaterial({ color: 0x5c8028, roughness: 0.55 });
+  let px = 0, py = 0, pz = 0;
+  for (let i = 0; i < 12; i++) {
+    const t0 = i/12, t1 = (i+1)/12, segH = height/12;
+    const dx = Math.cos(curveAngle)*curveAmt*(t1*t1 - t0*t0), dz = Math.sin(curveAngle)*curveAmt*(t1*t1 - t0*t0);
+    const seg = new THREE.Mesh(new THREE.CylinderGeometry(lerp(0.28,0.13,t1), lerp(0.28,0.13,t0), segH*1.08, 7), trunkMat);
+    seg.position.set(px + dx*0.5, py + segH*0.5, pz + dz*0.5); seg.rotation.z = -Math.atan2(dx, segH); seg.rotation.x = Math.atan2(dz, segH);
+    seg.castShadow = true; palm.add(seg); px += dx; py += segH; pz += dz;
+  }
+  const crown = new THREE.Group(); crown.position.set(px, py, pz); palm.add(crown);
+  for (let c = 0; c < 6; c++) {
+    const a = (c/6)*Math.PI*2; const coco = new THREE.Mesh(new THREE.SphereGeometry(0.16, 7, 6), cocoMat);
+    coco.scale.set(1, 1.2, 1); coco.position.set(Math.cos(a)*0.24, -0.18-(c%2)*0.1, Math.sin(a)*0.24); crown.add(coco);
+  }
+  for (let f = 0; f < 11; f++) {
+    const az = (f/11)*Math.PI*2 + (rand()-0.5)*0.25, pitch = f%2===0 ? 0.35 : 0.08, fl = 2.6 + rand()*0.7;
+    const fg = new THREE.BufferGeometry(), fv = [];
+    for (let s = 0; s < 6; s++) {
+      const u0 = s/6, u1 = (s+1)/6, z0 = u0*fl, z1 = u1*fl;
+      const y0 = Math.sin(u0*Math.PI*0.85)*0.75 - u0*u0*1.15, y1 = Math.sin(u1*Math.PI*0.85)*0.75 - u1*u1*1.15;
+      const w0 = Math.sin(u0*Math.PI)*0.55 + 0.05, w1 = Math.sin(u1*Math.PI)*0.55 + 0.02;
+      fv.push(0,y0,z0,-w0,y0-w0*0.38,z0,-w1,y1-w1*0.38,z1, 0,y0,z0,-w1,y1-w1*0.38,z1,0,y1,z1, 0,y0,z0,w1,y1-w1*0.38,z1,w0,y0-w0*0.38,z0, 0,y0,z0,0,y1,z1,w1,y1-w1*0.38,z1);
+    }
+    fg.setAttribute('position', new THREE.Float32BufferAttribute(fv, 3)); fg.computeVertexNormals();
+    const fm = new THREE.Mesh(fg, frondMat); fm.rotation.y = az; fm.rotation.x = -pitch; fm.castShadow = true; crown.add(fm);
+  }
+  palm.userData = { crown, phase: rand() * Math.PI * 2 }; return palm;
+}
+const palms = [];
+for (const [x,z,h,c,a] of [
+  [-2.4,-3.5,6.8,1.2,2.5],[-3.6,-11.0,7.6,1.4,1.8],[-7.5,-16.5,8.2,1.1,0.9],[-12.0,-9.0,7.4,1.3,2.2],
+  [6.6,-2.5,6.6,1.1,-0.4],[7.2,-10.5,7.8,1.5,-0.8],[10.4,-16.8,8.4,1.2,0.4],[14.0,-7.5,7.2,1.1,-1.2],
+  [-1.8,-19.5,8.6,1.0,2.0],[6.4,-19.0,8.0,1.3,-0.6],[-4.4,6.2,6.4,1.3,2.9],[7.4,5.8,6.5,1.2,-0.3],
+  [-9.5,-3.2,7.5,1.2,1.5],[11.5,-2.0,7.4,1.3,-0.9],[-14.5,-15.0,8.5,1.1,2.1],[15.5,-14.5,8.2,1.2,-0.5]
+]) {
+  const p = createCoconutPalm(h, c, a); p.position.set(x, pcgHeight(x, z) - 0.15, z); konaseemaGroup.add(p); palms.push(p);
+}
+
+// PCG RULE 4: AUTHENTIC KONASEEMA FLOODED ROW-PLANTED PADDY FIELDS (Madulu + Standing Water + Grid Rows!)
+// Reflective flooded paddy water sheet with animated monsoon raindrop ripples
+const paddyWaterUniforms = { uTime: { value: 0 }, uRainRipples: { value: 0.0 }, uWaterCol: { value: new THREE.Color(0x527a82) } };
+const paddyWaterMat = new THREE.ShaderMaterial({
+  uniforms: paddyWaterUniforms, transparent: true,
+  vertexShader: `varying vec3 vWp; void main(){ vec4 wp=modelMatrix*vec4(position,1.0); vWp=wp.xyz; gl_Position=projectionMatrix*viewMatrix*wp; }`,
+  fragmentShader: `
+    uniform float uTime, uRainRipples; uniform vec3 uWaterCol; varying vec3 vWp;
+    void main() {
+      // Muddy-sky reflective standing water in flooded paddy plots
+      float glint = sin(vWp.x * 3.2 + uTime * 1.6) * cos(vWp.z * 2.8 - uTime * 1.4) * 0.06;
+      vec3 col = uWaterCol + vec3(glint * 0.8, glint * 0.9, glint);
+      if (uRainRipples > 0.01) {
+        vec2 cell = floor(vWp.xz * 1.25), f = fract(vWp.xz * 1.25) - 0.5;
+        float ph = fract(uTime * 1.05 + sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453);
+        float ring = smoothstep(0.045, 0.0, abs(length(f) - ph * 0.44)) * (1.0 - ph);
+        col += vec3(0.55, 0.72, 0.84) * ring * uRainRipples;
+      }
+      gl_FragColor = vec4(col, 0.84);
+    }
+  `,
+});
+const paddyPoolL = new THREE.Mesh(new THREE.PlaneGeometry(16, 36).rotateX(-Math.PI / 2), paddyWaterMat);
+paddyPoolL.position.set(-9.5, -0.24, -5); konaseemaGroup.add(paddyPoolL);
+const paddyPoolR = new THREE.Mesh(new THREE.PlaneGeometry(16, 36).rotateX(-Math.PI / 2), paddyWaterMat);
+paddyPoolR.position.set(13.5, -0.24, -5); konaseemaGroup.add(paddyPoolR);
+
+// Authentic wet mud plot divider bunds (Madulu Gattulu) creating rectangular flooded paddy terraces!
+const mudBundMat = new THREE.MeshStandardMaterial({ color: 0x6b5438, roughness: 0.92 });
+for (const zb of [-18, -12, -6, 0, 6]) {
+  const bL = new THREE.Mesh(new THREE.BoxGeometry(15.5, 0.22, 0.42), mudBundMat); bL.position.set(-9.5, -0.20, zb); bL.receiveShadow = true; konaseemaGroup.add(bL);
+  const bR = new THREE.Mesh(new THREE.BoxGeometry(15.5, 0.22, 0.42), mudBundMat); bR.position.set(13.5, -0.20, zb); bR.receiveShadow = true; konaseemaGroup.add(bR);
+}
+for (const xb of [-12.5, -7.2, 9.8, 15.2]) {
+  const bv = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.22, 34), mudBundMat); bv.position.set(xb, -0.20, -5); bv.receiveShadow = true; konaseemaGroup.add(bv);
+}
+
+// Neat hand-transplanted GRID ROWS of arched rice seedling clumps rising out of the flooded water!
+function createPaddyField(xMin, xMax, zMin, zMax, isGolden) {
+  const geo = new THREE.BufferGeometry(), verts = [], uvs = [];
+  // 5 arched rice blades fanning cleanly from one transplanted clump base
+  const blades = [
+    { a: 0.0,   lean: 0.26, h: 0.92 }, { a: 1.25, lean: 0.28, h: 0.88 },
+    { a: 2.51,  lean: 0.25, h: 0.96 }, { a: 3.77, lean: 0.27, h: 0.90 },
+    { a: 5.02,  lean: 0.26, h: 0.94 },
+  ];
+  for (const b of blades) {
+    const cx = Math.cos(b.a), cz = Math.sin(b.a), px = -cz * 0.036, pz = cx * 0.036;
+    const xm = cx * b.lean * 0.45, zm = cz * b.lean * 0.45, ym = b.h * 0.62;
+    const xt = cx * b.lean * 1.15, zt = cz * b.lean * 1.15, yt = b.h * 0.92; // Arched drooping tip!
+    verts.push(
+      -px,0,-pz, px,0,pz, xm+px*0.6,ym,zm+pz*0.6,
+      -px,0,-pz, xm+px*0.6,ym,zm+pz*0.6, xm-px*0.6,ym,zm-pz*0.6,
+      xm-px*0.6,ym,zm-pz*0.6, xm+px*0.6,ym,zm+pz*0.6, xt,yt,zt
+    );
+    uvs.push(0,0, 1,0, 1,0.6, 0,0, 1,0.6, 0,0.6, 0,0.6, 1,0.6, 0.5,1);
+  }
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2)); geo.computeVertexNormals();
+  const uTime = { value: 0 }, uGoldMix = { value: isGolden ? 1.0 : 0.0 }, uHeightScale = { value: 1.0 }, uStormWind = { value: 0.0 };
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.68, side: THREE.DoubleSide });
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = uTime; shader.uniforms.uGoldMix = uGoldMix; shader.uniforms.uHeightScale = uHeightScale; shader.uniforms.uStormWind = uStormWind;
+    shader.vertexShader = `uniform float uTime, uHeightScale, uStormWind; varying float vBladeH, vPatchNoise;\n` + shader.vertexShader;
+    shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `
+      #include <begin_vertex>
+      vBladeH = uv.y; transformed.y *= uHeightScale;
+      vec4 instW = instanceMatrix * vec4(0.0,0.0,0.0,1.0);
+      vPatchNoise = sin(instW.x*0.45 + instW.z*0.35)*0.5 + 0.5;
+      float sway = sin(uTime*(2.4+uStormWind*4.5) + instW.x*0.7 + instW.z*0.55)*(0.14+uStormWind*0.36)*uv.y*uv.y;
+      transformed.x += sway + uStormWind*0.55*uv.y*uv.y; transformed.z += sway*0.55; transformed.y *= (1.0 - uStormWind*0.32*uv.y);
+    `);
+    shader.fragmentShader = `uniform float uGoldMix; varying float vBladeH, vPatchNoise;\n` + shader.fragmentShader;
+    shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', `
+      #include <color_fragment>
+      // Fresh lime-emerald transplanted paddy vs rich harvest golden panicles!
+      vec3 gCol = mix(vec3(0.16,0.38,0.10), mix(vec3(0.40,0.78,0.18), vec3(0.56,0.86,0.24), vPatchNoise), smoothstep(0.0,0.92,vBladeH));
+      vec3 yCol = mix(vec3(0.38,0.38,0.10), mix(vec3(0.92,0.70,0.14), vec3(1.00,0.84,0.28), vPatchNoise), smoothstep(0.0,0.88,vBladeH));
+      diffuseColor.rgb *= mix(gCol, yCol, uGoldMix);
+    `);
+  };
+
+  // Place in AUTHENTIC HAND-PLANTED PADDY ROWS (0.62m grid spacing so glistening water shows cleanly between rows!)
+  const coords = [];
+  for (let z = zMin; z <= zMax; z += 0.62) {
+    // Skip mud divider bund strips
+    if ([-18,-12,-6,0,6].some(zb => Math.abs(z - zb) < 0.42)) continue;
+    for (let x = xMin; x <= xMax; x += 0.62) {
+      if ([-12.5,-7.2,9.8,15.2].some(xb => Math.abs(x - xb) < 0.42)) continue;
+      const rx = x + (rand() - 0.5) * 0.14, rz = z + (rand() - 0.5) * 0.14;
+      const rd = Math.abs(riverSDF(rx, rz)), bundDist = Math.abs(rx - (riverCenterX(rz) - 3.4)), sl = pcgSlope(rx, rz);
+      if (rd > 2.55 && bundDist > 1.55 && sl < 0.15) coords.push([rx, rz]);
+    }
+  }
+  const mesh = new THREE.InstancedMesh(geo, mat, coords.length); mesh.receiveShadow = true;
+  for (let i = 0; i < coords.length; i++) {
+    const [rx, rz] = coords[i];
+    dummy.position.set(rx, -0.27, rz); dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+    const s = 0.82 + rand() * 0.28; dummy.scale.set(s, s * (0.88 + rand() * 0.24), s);
+    dummy.updateMatrix(); mesh.setMatrixAt(i, dummy.matrix);
+  }
+  konaseemaGroup.add(mesh);
+  return { mesh, uTime, uGoldMix, uHeightScale, uStormWind };
+}
+const paddyLeft = createPaddyField(-16.0, -1.8, -21, 10, false);
+const paddyRight = createPaddyField(6.5, 19.5, -21, 10, true);
+
+// Stone Sluice Gate straddling the winding Godavari canal at z = -10.5
+const sluiceGates = [];
+{
+  const g = new THREE.Group();
+  const bankMat = new THREE.MeshStandardMaterial({ map: stoneTex, roughness: 0.85 });
+  const ironMat = new THREE.MeshStandardMaterial({ color: 0x2c353d, roughness: 0.55, metalness: 0.65 });
+  for (const px of [-1.85, 0, 1.85]) { const p = new THREE.Mesh(new THREE.BoxGeometry(0.65, 2.3, 1.5), bankMat); p.position.set(px, 0.55, 0); p.castShadow = p.receiveShadow = true; g.add(p); }
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.35, 1.7), bankMat); deck.position.set(0, 1.72, 0); deck.castShadow = deck.receiveShadow = true; g.add(deck);
+  for (const gx of [-0.92, 0.92]) {
+    const gate = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.05, 0.14), ironMat); gate.position.set(gx, 0.62, 0); gate.castShadow = true; g.add(gate); sluiceGates.push(gate);
+    g.add(new THREE.Mesh(new THREE.CylinderGeometry(0.05,0.05,1.35,8), ironMat).translateX(gx).translateY(1.95));
+    g.add(new THREE.Mesh(new THREE.TorusGeometry(0.24,0.04,8,16), ironMat).translateX(gx).translateY(2.55));
+  }
+  g.position.set(riverCenterX(-10.5), -0.15, -10.5);
+  konaseemaGroup.add(g);
+}
+
+// Traditional Konaseema Village Houses (Penkutillu)
+for (const [x, z, ry] of [[-10.5, -18.5, 0.35], [-5.8, -21.0, 0.18], [12.4, -19.2, -0.32]]) {
+  const house = new THREE.Group();
+  const base = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.8, 2.6), new THREE.MeshStandardMaterial({ color: 0xf0e4c8, roughness: 0.88 }));
+  base.position.y = 0.9; base.castShadow = base.receiveShadow = true; house.add(base);
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(2.65, 1.55, 4), new THREE.MeshStandardMaterial({ color: 0xa8442a, roughness: 0.78 }));
+  roof.rotation.y = Math.PI/4; roof.scale.set(1.18, 1, 0.95); roof.position.y = 2.48; roof.castShadow = true; house.add(roof);
+  const door = new THREE.Mesh(new THREE.PlaneGeometry(0.72, 1.18), new THREE.MeshBasicMaterial({ color: 0xffc864 })); door.position.set(0, 0.65, 1.32); house.add(door);
+  house.position.set(x, pcgHeight(x, z), z); house.rotation.y = ry; konaseemaGroup.add(house);
+}
+
+// ============================================================================
+// SET 3: 3D DOWLESWARAM BARRAGE (Shot 6 — Venkanna Operator + Animated Water Chutes!)
+// ============================================================================
+const barrageGroup = new THREE.Group(); barrageGroup.visible = false; scene.add(barrageGroup);
+const barrageGates = [], barrageSpills = [];
+{
+  const masonryMat = new THREE.MeshStandardMaterial({ map: stoneTex, roughness: 0.82 });
+  const gateSteelMat = new THREE.MeshStandardMaterial({ color: 0x2c3e4f, roughness: 0.45, metalness: 0.72 });
+  const roadMat = new THREE.MeshStandardMaterial({ color: 0x56595e, roughness: 0.9 });
+  const river = new THREE.Mesh(new THREE.PlaneGeometry(52, 58, 28, 64).rotateX(-Math.PI/2), canalWaterMat); river.position.set(0, -0.4, 2); barrageGroup.add(river);
+  for (let i = -3; i <= 3; i++) {
+    const px = i * 3.4;
+    const pier = new THREE.Mesh(new THREE.BoxGeometry(0.95, 5.2, 3.2), masonryMat); pier.position.set(px, 1.8, -6.5); pier.castShadow = pier.receiveShadow = true; barrageGroup.add(pier);
+    barrageGroup.add(new THREE.Mesh(new THREE.CylinderGeometry(0.48,0.56,4.8,6), masonryMat).translateX(px).translateY(1.6).translateZ(-4.9));
+    barrageGroup.add(new THREE.Mesh(new THREE.BoxGeometry(0.45,2.2,0.55), masonryMat).translateX(px).translateY(5.4).translateZ(-6.5));
+  }
+  barrageGroup.add(new THREE.Mesh(new THREE.BoxGeometry(24,0.55,3.4), roadMat).translateY(4.4).translateZ(-6.5));
+  barrageGroup.add(new THREE.Mesh(new THREE.BoxGeometry(24,0.42,0.7), gateSteelMat).translateY(6.45).translateZ(-6.5));
+
+  const spillMat = new THREE.ShaderMaterial({
+    uniforms: { uTime: waterUniforms.uTime }, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+    fragmentShader: `
+      uniform float uTime; varying vec2 vUv;
+      void main() {
+        float flow = vUv.y*8.0 - uTime*9.5;
+        float foam = smoothstep(0.25, 0.85, (sin(vUv.x*26.0 + sin(flow)*1.5)*0.5+0.5)*0.65 + (sin(vUv.x*48.0 - uTime*4.0 + vUv.y*14.0)*0.5+0.5)*0.35);
+        vec3 col = mix(vec3(0.22,0.64,0.78), vec3(0.88,0.96,0.99), foam*0.82);
+        float ef = smoothstep(0.0,0.14,vUv.x)*smoothstep(1.0,0.86,vUv.x)*smoothstep(1.0,0.75,vUv.y);
+        gl_FragColor = vec4(col, ef*(0.68 + foam*0.25));
+      }
+    `,
+  });
+  for (let i = -3; i < 3; i++) {
+    const gx = (i + 0.5) * 3.4;
+    const gate = new THREE.Mesh(new THREE.BoxGeometry(2.55, 2.5, 0.25), gateSteelMat); gate.position.set(gx, 0.9, -6.2); gate.castShadow = true; barrageGroup.add(gate); barrageGates.push(gate);
+    const spill = new THREE.Mesh(new THREE.PlaneGeometry(2.35, 5.8).rotateX(-Math.PI*0.42), spillMat); spill.position.set(gx, 0.25, -3.6); spill.scale.set(1, 0.05, 1); barrageGroup.add(spill); barrageSpills.push(spill);
+  }
+}
+
+// ============================================================================
+// SET 4: 3D STEAMING PLATE OF ANNAM ON BANANA LEAF (Shot 15b Outro)
+// ============================================================================
+const annamGroup = new THREE.Group(); annamGroup.visible = false; scene.add(annamGroup);
+const steamWisps = [];
+{
+  const table = new THREE.Mesh(new THREE.BoxGeometry(10, 0.45, 7), new THREE.MeshStandardMaterial({ map: createWoodTexture(), roughness: 0.78 }));
+  table.position.set(0, 1.2, 0); table.receiveShadow = true; annamGroup.add(table);
+  const plateMat = new THREE.MeshStandardMaterial({ color: 0xd4a952, roughness: 0.28, metalness: 0.78 });
+  const plate = new THREE.Mesh(new THREE.CylinderGeometry(1.85, 1.65, 0.14, 48), plateMat); plate.position.set(0, 1.50, 0.2); plate.castShadow = plate.receiveShadow = true; annamGroup.add(plate);
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(1.82, 0.08, 12, 48), plateMat); rim.rotation.x = Math.PI/2; rim.position.set(0, 1.58, 0.2); annamGroup.add(rim);
+  const leaf = new THREE.Mesh(new THREE.CylinderGeometry(1.62, 1.62, 0.03, 36), new THREE.MeshStandardMaterial({ color: 0x3b7d26, roughness: 0.42 })); leaf.position.set(0, 1.59, 0.2); annamGroup.add(leaf);
+  const riceMat = new THREE.MeshStandardMaterial({ color: 0xfbf7ec, roughness: 0.82 });
+  const riceBase = new THREE.Mesh(new THREE.SphereGeometry(1.08, 28, 20, 0, Math.PI*2, 0, Math.PI*0.55), riceMat); riceBase.scale.set(1.08, 0.62, 1.04); riceBase.position.set(0, 1.58, 0.25); annamGroup.add(riceBase);
+  const grains = new THREE.InstancedMesh(new THREE.CapsuleGeometry(0.032, 0.085, 4, 6), riceMat, 220);
+  for (let i = 0; i < 220; i++) {
+    const phi = rand()*Math.PI*2, rad = Math.sqrt(rand())*0.98, h = Math.sqrt(Math.max(0, 1-rad*rad))*0.64;
+    dummy.position.set(Math.cos(phi)*rad*1.04, 1.60+h, 0.25+Math.sin(phi)*rad); dummy.rotation.set(rand()*3, rand()*3, rand()*3); dummy.scale.set(1,1,1); dummy.updateMatrix(); grains.setMatrixAt(i, dummy.matrix);
+  }
+  annamGroup.add(grains);
+  const katori = new THREE.Mesh(new THREE.CylinderGeometry(0.42,0.32,0.34,24), plateMat); katori.position.set(-1.12, 1.72, -0.52); annamGroup.add(katori);
+  annamGroup.add(new THREE.Mesh(new THREE.CylinderGeometry(0.38,0.38,0.04,24), new THREE.MeshStandardMaterial({ color: 0xdca024, roughness: 0.25 })).translateX(-1.12).translateY(1.88).translateZ(-0.52));
+  // Subtle warm shimmer over freshly cooked rice (no thick smoke blobs!)
+  const steamTex = createBokehDotTexture();
+  for (let i = 0; i < 6; i++) {
+    const sm = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 0.42), new THREE.MeshBasicMaterial({ map: steamTex, color: 0xfffaf0, transparent: true, opacity: 0.08, depthWrite: false, blending: THREE.AdditiveBlending }));
+    sm.userData = { ox: (rand()-0.5)*0.6, oz: 0.25+(rand()-0.5)*0.4, phase: rand()*4.0, spd: 0.45+rand()*0.3 }; annamGroup.add(sm); steamWisps.push(sm);
+  }
+}
+
+// ============================================================================
+// NATURAL LIVING MOTION: FLOCK OF FLAPPING KONASEEMA EGRETS + GLIDING RIVER BOAT!
+// ============================================================================
+const birds = [];
+{
+  const birdMat = new THREE.MeshStandardMaterial({ color: 0xfaf8f2, roughness: 0.6, side: THREE.DoubleSide });
+  const wingGeo = new THREE.BufferGeometry();
+  wingGeo.setAttribute('position', new THREE.Float32BufferAttribute([0,0,0.12, 0.52,0.06,-0.04, 0,0,-0.16], 3));
+  wingGeo.computeVertexNormals();
+  for (let i = 0; i < 8; i++) {
+    const b = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.42, 5).rotateX(Math.PI / 2), birdMat);
+    b.add(body);
+    const wL = new THREE.Mesh(wingGeo, birdMat); wL.scale.x = -1; b.add(wL);
+    const wR = new THREE.Mesh(wingGeo, birdMat); b.add(wR);
+    b.userData = { wL, wR, ox: -10 + i * 2.8, oy: 4.8 + (i % 3) * 1.4, oz: -6 - (i % 4) * 3.5, spd: 1.6 + (i % 3) * 0.35, phase: i * 1.1 };
+    konaseemaGroup.add(b);
+    birds.push(b);
+  }
+}
+
+// Traditional Konaseema Wooden Country Boat (Padava) gliding down the Godavari river!
+const boat = new THREE.Group();
+{
+  const hullMat = new THREE.MeshStandardMaterial({ color: 0x6b4426, roughness: 0.85 });
+  const hull = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.28, 2.4, 8).rotateX(Math.PI / 2), hullMat);
+  hull.scale.set(1.0, 0.45, 1.0); hull.castShadow = true; boat.add(hull);
+  const bench = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.08, 0.25), hullMat); bench.position.y = 0.16; boat.add(bench);
+  konaseemaGroup.add(boat);
+}
+
+// ============================================================================
+// HD-2D NORMAL-MAPPED MULTI-CHARACTER FACTORY + FIXED SHADOW SYNC
+// ============================================================================
+const texLoader = new THREE.TextureLoader();
+const loadTex = (url, isColor) => new Promise((res, rej) => {
+  texLoader.load(url, (t) => { t.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter; res(t); }, undefined, rej);
+});
+
+function createHD2DCharacter(albedoTex, normalTex, cellCol = 0, cellRow = 0, heightMeters = 2.28) {
+  const uvOff = new THREE.Vector2(cellCol * 0.25, (1 - cellRow) * 0.5);
+  const uvScale = new THREE.Vector2(0.25, 0.5);
+  const uniforms = {
+    uAlbedo: { value: albedoTex }, uNormal: { value: normalTex }, uUvOffset: { value: uvOff }, uUvScale: { value: uvScale },
+    uLightDir: { value: new THREE.Vector3(-0.5, 0.55, 0.65).normalize() }, uLightColor: { value: new THREE.Color(0xffe4b0) },
+    uAmbientColor: { value: new THREE.Color(0x5a6878) }, uRimDir: { value: new THREE.Vector3(0.75, 0.45, 0.2).normalize() },
+    uRimColor: { value: new THREE.Color(0xffb44c) }, uRimStrength: { value: 0.72 },
+    uFogColor: { value: new THREE.Color(0xd2dcc8) }, uFogDensity: { value: 0.011 },
+  };
+  const mat = new THREE.ShaderMaterial({
+    uniforms, transparent: false, depthWrite: true, depthTest: true, side: THREE.DoubleSide,
+    vertexShader: `varying vec2 vUv; varying vec3 vWorldPos; void main(){ vUv=uv; vec4 wp=modelMatrix*vec4(position,1.0); vWorldPos=wp.xyz; gl_Position=projectionMatrix*viewMatrix*wp; }`,
+    fragmentShader: `
+      uniform sampler2D uAlbedo, uNormal; uniform vec2 uUvOffset, uUvScale;
+      uniform vec3 uLightDir, uLightColor, uAmbientColor, uRimDir, uRimColor, uFogColor; uniform float uRimStrength, uFogDensity;
+      varying vec2 vUv; varying vec3 vWorldPos;
+      void main() {
+        vec2 suv = vUv * uUvScale + uUvOffset;
+        vec4 tex = texture2D(uAlbedo, suv); if (tex.a < 0.48) discard;
+        vec3 n = normalize(texture2D(uNormal, suv).rgb * 2.0 - 1.0);
+        vec3 ld = normalize(uLightDir);
+        float wrapDiff = pow(clamp(dot(n, ld)*0.58 + 0.42, 0.0, 1.0), 1.25);
+        float spec = pow(max(dot(n, normalize(ld + vec3(0,0,1))), 0.0), 24.0) * 0.12;
+        float fres = pow(1.0 - clamp(n.z, 0.0, 1.0), 2.1);
+        float rimMask = clamp(dot(n, normalize(uRimDir))*0.5 + 0.5, 0.0, 1.0);
+        vec3 lit = tex.rgb*(uAmbientColor + uLightColor*wrapDiff*1.08) + uLightColor*spec + uRimColor*fres*rimMask*uRimStrength;
+        gl_FragColor = vec4(lit, 1.0);
+      }
+    `,
+  });
+  const depthMat = new THREE.ShaderMaterial({
+    uniforms: { uAlbedo: { value: albedoTex }, uUvOffset: { value: uvOff }, uUvScale: { value: uvScale } },
+    vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+    fragmentShader: `#include <packing>\nuniform sampler2D uAlbedo; uniform vec2 uUvOffset, uUvScale; varying vec2 vUv; void main(){ if(texture2D(uAlbedo, vUv*uUvScale+uUvOffset).a < 0.48) discard; gl_FragColor = packDepthToRGBA(gl_FragCoord.z); }`,
+  });
+  const geo = new THREE.PlaneGeometry(heightMeters, heightMeters); geo.translate(0, heightMeters * 0.46, 0);
+  const mesh = new THREE.Mesh(geo, mat); mesh.castShadow = true; mesh.receiveShadow = false; mesh.customDepthMaterial = depthMat;
+  const root = new THREE.Group();
+  root.add(mesh);
+  root.userData = {
+    mesh, uniforms,
+    setCell(c, r) { uvOff.set(c * 0.25, (1 - r) * 0.5); },
+  };
+  return root;
+}
+
+function animateHD2D(ch, t, mode = 'idle', phase = 0, flipX = false) {
+  const m = ch.userData.mesh;
+  const sxSign = flipX ? -1 : 1;
+  m.position.set(0, 0, 0);
+  m.rotation.set(0, 0, 0);
+  m.scale.set(sxSign, 1, 1);
+
+  const breath = Math.sin(t * 2.5 + phase);
+  if (mode === 'walk' || mode === 'walk_basket') {
+    const step = Math.sin(t * 5.8 + phase);
+    m.position.y = Math.abs(step) * (mode === 'walk_basket' ? 0.045 : 0.085);
+    m.rotation.z = step * (mode === 'walk_basket' ? 0.022 : 0.045);
+    m.scale.set(sxSign * (1 - Math.abs(step) * 0.015), 1 + Math.abs(step) * 0.02, 1);
+  } else if (mode === 'plant') {
+    const dip = Math.sin(t * 3.2 + phase);
+    m.position.y = -0.10 + dip * 0.08;
+    m.rotation.z = dip * 0.055;
+    m.scale.set(sxSign * (1 + (1 - dip) * 0.018), 0.95 + dip * 0.035, 1);
+  } else if (mode === 'storm') {
+    const gust = Math.sin(t * 13.5 + phase);
+    m.position.x = gust * 0.028;
+    m.rotation.z = -0.075 + gust * 0.032;
+    m.scale.set(sxSign * 1.01, 0.985 + Math.sin(t * 9 + phase) * 0.015, 1);
+  } else if (mode === 'jump') {
+    const cyc = ((t * 1.35 + phase) % 1.0 + 1.0) % 1.0;
+    const air = cyc < 0.24 ? 0 : Math.sin(((cyc - 0.24) / 0.76) * Math.PI);
+    const squash = cyc < 0.24 ? Math.sin((cyc / 0.24) * Math.PI) * 0.085 : 0;
+    m.position.y = air * 0.42;
+    m.scale.set(sxSign * (1 + squash - air * 0.045), 1 - squash + air * 0.065, 1);
+    m.rotation.z = Math.sin(t * 4.5 + phase) * 0.045;
+  } else if (mode === 'harvest') {
+    const bob = Math.abs(Math.sin(t * 3.4 + phase));
+    m.position.y = bob * 0.04;
+    m.rotation.z = Math.sin(t * 2.6 + phase) * 0.032;
+    m.scale.set(sxSign * (1 - bob * 0.01), 1 + bob * 0.022, 1);
+  } else if (mode === 'operate') {
+    m.rotation.z = Math.sin(t * 4.6 + phase) * 0.04;
+    m.position.y = Math.sin(t * 9.2 + phase) * 0.02;
+  } else {
+    // idle / greet / shield
+    m.rotation.z = Math.sin(t * 1.7 + phase) * 0.018;
+    m.scale.set(sxSign * (1 - breath * 0.008), 1 + breath * 0.014, 1);
+  }
+}
+
+const _tmpDir = new THREE.Vector3(), _invQ = new THREE.Quaternion();
+function syncChar(ch, lightHex, ambHex, rimHex, rimStr = 0.78) {
+  if (!ch || !ch.visible) return;
+  ch.lookAt(camera.position.x, ch.position.y, camera.position.z);
+  _tmpDir.copy(sunLight.position).sub(ch.position).normalize();
+  _invQ.copy(ch.quaternion).invert();
+  _tmpDir.applyQuaternion(_invQ).normalize();
+  _tmpDir.z = Math.max(0.52, Math.abs(_tmpDir.z)); _tmpDir.y = clamp(_tmpDir.y, 0.25, 0.78); _tmpDir.normalize();
+  const u = ch.userData.uniforms;
+  u.uLightDir.value.copy(_tmpDir); u.uLightColor.value.setHex(lightHex); u.uAmbientColor.value.setHex(ambHex);
+  u.uRimDir.value.set(-_tmpDir.x, 0.45, 0.25).normalize(); u.uRimColor.value.setHex(rimHex); u.uRimStrength.value = rimStr;
+}
+
+// Removed smoky godRays and hazy motes — keep only crisp 3D rain for monsoon/cyclone!
+const rayMat = { uniforms: { uOpacity: { value: 0 } } }; // no-op stub
+const motes = { visible: false };
+const moteCount = 0;
+
+const rainCount = 520, rainVerts = new Float32Array(rainCount*6), rainSeeds = Array.from({ length: rainCount }, () => ({ x: (rand()-0.5)*26, y: rand()*14, z: -18+rand()*28, speed: 14+rand()*8 }));
+const rainGeo = new THREE.BufferGeometry(); rainGeo.setAttribute('position', new THREE.BufferAttribute(rainVerts, 3));
+const rainMat = new THREE.LineBasicMaterial({ color: 0xc2e6ff, transparent: true, opacity: 0.0 });
+scene.add(new THREE.LineSegments(rainGeo, rainMat));
+
+function updateRain(t, opacity, slantX = -0.18, xMin = -16, xMax = 16) {
+  rainMat.opacity = opacity; if (opacity <= 0.01) return;
+  const rv = rainGeo.attributes.position.array;
+  for (let i = 0; i < rainCount; i++) {
+    const s = rainSeeds[i];
+    if (s.x < xMin || s.x > xMax) { rv[i*6]=rv[i*6+3]=0; rv[i*6+1]=rv[i*6+4]=-50; rv[i*6+2]=rv[i*6+5]=0; continue; }
+    const yTop = ((s.y - t * s.speed) % 14 + 14) % 14;
+    rv[i*6]=s.x; rv[i*6+1]=yTop; rv[i*6+2]=s.z; rv[i*6+3]=s.x+slantX; rv[i*6+4]=yTop-0.95; rv[i*6+5]=s.z;
+  }
+  rainGeo.attributes.position.needsUpdate = true;
+}
+
+// ============================================================================
+// HUD LAYER: WORD-SYNCED CAPTIONS & SCENE BADGES
+// ============================================================================
+let WORDS = [];
+const KEY_WORDS = new Set(['Konaseema','Tholakari','Dalwa','Godavari','Dowleswaram','June','1st','2','lakh','October','November','cyclones','December','Sankranti','January','February','April','May','annam','rendu','pantalu','Okkate','bhoomi','secret']);
+const BADGES = [
+  { s: 0.25, e: 3.05, t: 'OTHER REGIONS', sub: 'STRUGGLE FOR EVEN 1 CROP / YEAR', x: 0.5, y: 138, col: '#e08b46' },
+  { s: 3.50, e: 6.80, t: 'KONASEEMA DELTA', sub: 'SAME LAND • 2 HUGE PADDY CROPS', x: 0.5, y: 138, col: '#f5c249' },
+  { s: 7.25, e: 10.50, t: 'OKKATE BHOOMI → 2× HARVEST', sub: 'HOW DOES ONE FIELD DO THIS TWICE?', x: 0.5, y: 138, col: '#78d474' },
+  { s: 13.15, e: 15.80, t: 'THOLAKARI', sub: 'MONSOON • JUN–DEC', x: 0.27, y: 148, col: '#69c8ff' },
+  { s: 14.25, e: 15.80, t: 'DALWA', sub: 'SUMMER • JAN–MAY', x: 0.73, y: 148, col: '#ffc94a' },
+  { s: 16.25, e: 18.60, t: 'GODAVARI CANAL NETWORK', sub: 'THE LIFELINE OF KONASEEMA', x: 0.5, y: 138, col: '#58d4e8' },
+  { s: 18.90, e: 26.20, t: 'JUNE 1ST • DOWLESWARAM BARRAGE', sub: 'GATES OPEN → 2 LAKH ACRES', x: 0.5, y: 138, col: '#69c8ff' },
+  { s: 27.60, e: 32.30, t: 'THOLAKARI BEGINS', sub: 'MONSOON RAIN + CANAL WATER', x: 0.5, y: 138, col: '#78c8ff' },
+  { s: 33.40, e: 37.20, t: 'PACHANI SAMUDRAM', sub: 'TRANSPLANTING NAATLU IN THE RAIN', x: 0.5, y: 138, col: '#78e06c' },
+  { s: 38.20, e: 43.90, t: 'OCT–NOV CYCLONE RISK', sub: 'ONE STORM CAN FLATTEN THE CROP', x: 0.5, y: 138, col: '#ff7052' },
+  { s: 45.00, e: 50.80, t: 'DEC MIST → SANKRANTI HARVEST', sub: 'BANGARU VARI REACHES HOME', x: 0.5, y: 138, col: '#ffd25a' },
+  { s: 51.60, e: 55.90, t: 'NO RAIN... NO REST', sub: 'HOW DOES THE 2ND CROP GROW?', x: 0.5, y: 138, col: '#b8c8dc' },
+  { s: 56.80, e: 61.70, t: 'JAN–FEB ROTATIONAL WATER', sub: 'GODAVARI CANALS MAGIC', x: 0.5, y: 138, col: '#58d4e8' },
+  { s: 62.60, e: 68.80, t: 'DALWA — 2ND CROP', sub: 'CLEAR SKIES • HIGHER YIELD', x: 0.5, y: 138, col: '#ffc94a' },
+  { s: 70.10, e: 73.00, t: 'APRIL–MAY HARVEST READY', sub: 'DALWA GOLDEN PADDY', x: 0.5, y: 138, col: '#ffd45e' },
+  { s: 73.40, e: 78.00, t: '2 SEASONS • 2 CROPS', sub: 'THOLAKARI + DALWA EVERY YEAR', x: 0.5, y: 138, col: '#86e278' },
+  { s: 78.80, e: 82.40, t: 'EVERGREEN KONASEEMA', sub: 'FOREVER LUSH & ABUNDANT', x: 0.5, y: 138, col: '#ffd25a' },
+  { s: 83.20, e: 88.80, t: 'THOLAKARI OR DALWA?', sub: 'THE STORY IN EVERY GRAIN OF RICE', x: 0.5, y: 138, col: '#ffdf88' },
+];
+
+function drawHUD(t) {
+  hudCtx.clearRect(0, 0, W, H);
+  for (const b of BADGES) if (t >= b.s && t <= b.e) {
+    const a = smoothstep(b.s, b.s+0.35, t) * (1 - smoothstep(b.e-0.35, b.e, t));
+    hudCtx.save(); hudCtx.globalAlpha = a; hudCtx.font = '800 32px "Segoe UI", sans-serif';
+    const bw = Math.max(hudCtx.measureText(b.t).width + 60, 230), bh = 86, x = W*b.x, y = b.y;
+    hudCtx.fillStyle = 'rgba(14,19,27,0.78)'; hudCtx.strokeStyle = b.col; hudCtx.lineWidth = 3;
+    hudCtx.beginPath(); hudCtx.roundRect(x - bw/2, y - bh/2, bw, bh, 14); hudCtx.fill(); hudCtx.stroke();
+    hudCtx.fillStyle = '#fbf5e6'; hudCtx.textAlign = 'center'; hudCtx.textBaseline = 'middle'; hudCtx.fillText(b.t, x, y - 14);
+    hudCtx.font = '600 19px "Segoe UI", sans-serif'; hudCtx.fillStyle = b.col; hudCtx.fillText(b.sub, x, y + 19);
+    hudCtx.restore();
+  }
+  if (!WORDS.length) return;
+  let activeIdx = -1;
+  for (let i = 0; i < WORDS.length; i++) if (t >= WORDS[i].s && t <= WORDS[i].e + 0.28) activeIdx = i;
+  if (activeIdx < 0) return;
+  const lineWords = WORDS.filter(w => w.line === WORDS[activeIdx].line);
+  const localIdx = lineWords.findIndex(w => w === WORDS[activeIdx]);
+  const chunk = lineWords.slice(Math.floor(localIdx/3)*3, Math.floor(localIdx/3)*3 + 3);
+  hudCtx.save();
+  let fontSize = 54; hudCtx.font = `800 ${fontSize}px "Segoe UI", sans-serif`; hudCtx.textBaseline = 'middle';
+  const gap = 24; let widths = chunk.map(c => hudCtx.measureText(c.w).width);
+  let totalW = widths.reduce((a, b) => a + b, 0) + gap * (chunk.length - 1);
+  if (totalW > 860) { fontSize = Math.floor(fontSize*(860/totalW)); hudCtx.font = `800 ${fontSize}px "Segoe UI", sans-serif`; widths = chunk.map(c => hudCtx.measureText(c.w).width); totalW = widths.reduce((a,b)=>a+b,0) + gap*(chunk.length-1); }
+  const cy = H - 355;
+  hudCtx.fillStyle = 'rgba(10,14,20,0.58)'; hudCtx.beginPath(); hudCtx.roundRect(W/2 - totalW/2 - 34, cy - 48, totalW + 68, 96, 22); hudCtx.fill();
+  let curX = W/2 - totalW/2;
+  for (let i = 0; i < chunk.length; i++) {
+    const item = chunk[i], clean = item.w.replace(/[.,:?]/g, ''), isCur = item === WORDS[activeIdx], isKey = KEY_WORDS.has(clean);
+    hudCtx.save(); hudCtx.translate(curX + widths[i]/2, cy); if (isCur) hudCtx.scale(1.07, 1.07);
+    hudCtx.textAlign = 'center'; hudCtx.lineWidth = 8; hudCtx.strokeStyle = 'rgba(12,10,8,0.92)'; hudCtx.strokeText(item.w, 0, 0);
+    hudCtx.fillStyle = isKey ? '#ffc442' : (isCur ? '#ffffff' : '#dce3ec'); hudCtx.fillText(item.w, 0, 0);
+    hudCtx.restore(); curX += widths[i] + gap;
+  }
+  hudCtx.restore();
+}
+
+// ============================================================================
+// 7 DISTINCT 2.5D HD-2D NORMAL-MAPPED KONASEEMA CHARACTERS (ZERO 3D PRIMITIVES!)
+// ============================================================================
+let ramayya, lakshmi, seetha, venkanna, subbarao, chinna, suri;
+
+async function boot() {
+  try {
+    const [words, ramAlb, ramNorm, castAlb, castNorm] = await Promise.all([
+      fetch('/reel/data/words.json').then(r => r.json()),
+      loadTex('/unity_hd2d_character_sheet/ramayya_sprite_sheet.png', true),
+      loadTex('/unity_hd2d_character_sheet/ramayya_sprite_sheet_normal.png', false),
+      loadTex('/konaseema_pcg_cast_reel/cast_sprite_sheet.png', true),
+      loadTex('/konaseema_pcg_cast_reel/cast_sprite_sheet_normal.png', false),
+    ]);
+    WORDS = words;
+
+    ramayya  = createHD2DCharacter(ramAlb,  ramNorm,  0, 0, 2.38);
+    lakshmi  = createHD2DCharacter(castAlb, castNorm, 0, 0, 2.28);
+    seetha   = createHD2DCharacter(castAlb, castNorm, 2, 0, 2.26);
+    venkanna = createHD2DCharacter(castAlb, castNorm, 0, 1, 2.38);
+    subbarao = createHD2DCharacter(castAlb, castNorm, 1, 1, 2.34);
+    chinna   = createHD2DCharacter(castAlb, castNorm, 2, 1, 2.18);
+    suri     = createHD2DCharacter(castAlb, castNorm, 3, 1, 2.32);
+
+    for (const c of [ramayya, lakshmi, seetha, subbarao, chinna, suri]) konaseemaGroup.add(c);
+    scene.add(venkanna);
+
+    window.OP.ready = true;
+    drawAt(0.0);
+  } catch (err) {
+    window.OP.bootError = String(err?.stack || err);
+    console.error(err);
+  }
+}
+
+// ============================================================================
+// FULL 89.67s PCG + VOLUMETRIC CLOUDS + 2.5D HD-2D MULTI-CHARACTER CHOREOGRAPHY
+// ============================================================================
+function placeOnBund(ch, z, xOff = 0) {
+  const x = riverCenterX(z) - 3.4 + xOff;
+  ch.position.set(x, pcgHeight(x, z), z);
+  ch.visible = true;
+}
+function placeOnPaddy(ch, x, z) {
+  ch.position.set(x, -0.34, z); // Ankles naturally wading in the flooded paddy water!
+  ch.visible = true;
+}
+function syncAllVisible(lightHex, ambHex, rimHex, rimStr = 0.78) {
+  for (const c of [ramayya, lakshmi, seetha, venkanna, subbarao, chinna, suri]) {
+    if (c && c.visible) syncChar(c, lightHex, ambHex, rimHex, rimStr);
+  }
+}
+
+function drawAt(t) {
+  t = clamp(t, 0, DURATION);
+  skyUniforms.uTime.value = t;
+  waterUniforms.uTime.value = t; waterUniforms.uSpeed.value = 1.0;
+  paddyWaterUniforms.uTime.value = t; paddyWaterUniforms.uRainRipples.value = 0.0;
+  paddyLeft.uTime.value = t; paddyRight.uTime.value = t;
+  paddyLeft.uGoldMix.value = 0.0; paddyRight.uGoldMix.value = 1.0;
+  paddyLeft.uHeightScale.value = 1.0; paddyRight.uHeightScale.value = 1.0;
+  paddyLeft.uStormWind.value = 0.0; paddyRight.uStormWind.value = 0.0;
+  sluiceGates[0].position.y = 0.62; sluiceGates[1].position.y = 0.62;
+
+  droughtGroup.visible = konaseemaGroup.visible = barrageGroup.visible = annamGroup.visible = false;
+  for (const c of [ramayya, lakshmi, seetha, venkanna, subbarao, chinna, suri]) {
+    if (c) c.visible = false;
+  }
+  hd2dPass.uniforms.uFlash.value = 0; hd2dPass.uniforms.uFade.value = 1; hd2dPass.uniforms.uWarmth.value = 0.06;
+  hd2dPass.uniforms.uBlurStrength.value = 1.7; hd2dPass.uniforms.uFocusBand.value = 0.24;
+  skyUniforms.uCloudCover.value = 0.45; skyUniforms.uCloudDark.value = 0.22; skyUniforms.uCloudSpeed.value = 0.16;
+  updateRain(t, 0.0);
+
+  let palmWind = 0.055, fov = 38;
+  let charLight = 0xffe4b0, charAmb = 0x5c6878, charRim = 0xffc460, charRimStr = 0.78;
+
+  // Animate natural flapping Konaseema Egrets soaring over the valley!
+  for (const b of birds) {
+    const bx = ((b.userData.ox + t * b.userData.spd + 16) % 34) - 17;
+    b.position.set(bx, b.userData.oy + Math.sin(t * 2.1 + b.userData.phase) * 0.35, b.userData.oz);
+    b.rotation.y = Math.PI / 2;
+    const flap = Math.sin(t * 7.5 + b.userData.phase) * 0.62;
+    b.userData.wL.rotation.z = -flap; b.userData.wR.rotation.z = flap;
+  }
+  // Animate wooden country boat (Padava) gliding smoothly down the winding Godavari river!
+  {
+    const bz = ((12.0 - t * 0.65 + 24) % 34) - 22;
+    boat.position.set(riverCenterX(bz), -0.36 + Math.sin(t * 2.8) * 0.03, bz);
+    boat.rotation.y = Math.atan2(riverCenterX(bz - 1) - riverCenterX(bz), -1);
+    boat.rotation.z = Math.sin(t * 2.2) * 0.04;
+  }
+
+  // SHOT 1 (0.00 - 3.15s): PARCHED DROUGHT LAND
+  if (t < 3.15) {
+    droughtGroup.visible = true;
+    const u = easeInOutCubic(t / 3.15);
+    camera.position.set(lerp(-1.2, 0.4, u), lerp(1.55, 2.35, u), lerp(10.5, 4.2, u)); camera.lookAt(0.2, 0.35, -6.5);
+    skyUniforms.uTopColor.value.setHex(0x8a6440); skyUniforms.uMidColor.value.setHex(0xdcb070); skyUniforms.uBotColor.value.setHex(0xf2d096);
+    skyUniforms.uCloudCover.value = 0.22; skyUniforms.uCloudDark.value = 0.12;
+    sunLight.color.setHex(0xffc978); sunLight.intensity = 2.6; sunLight.position.set(-16, 12, -10);
+    hd2dPass.uniforms.uWarmth.value = 0.16; hd2dPass.uniforms.uFade.value = smoothstep(0, 0.25, t) * (0.2 + 0.8*(1 - smoothstep(2.95, 3.15, t)));
+  }
+  // SHOT 2 (3.15 - 7.00s): KONASEEMA REVEAL — RAMAYYA GREETING + SUBBARAO WALKING ALONG BUND!
+  else if (t < 7.00) {
+    konaseemaGroup.visible = true;
+    const u = easeOutCubic((t - 3.15) / 3.85);
+    const bx = riverCenterX(0.6) - 3.4;
+    camera.position.set(lerp(bx + 3.8, bx + 0.75, u), lerp(3.8, 2.05, u), lerp(10.2, 5.8, u));
+    camera.lookAt(bx + 0.1, 1.30, 0.3);
+    skyUniforms.uTopColor.value.setHex(0x2868b0); skyUniforms.uMidColor.value.setHex(0x88c4de); skyUniforms.uBotColor.value.setHex(0xf8e2b2);
+    skyUniforms.uCloudCover.value = 0.46; skyUniforms.uCloudDark.value = 0.18;
+    sunLight.color.setHex(0xffe6b2); sunLight.intensity = 2.35; sunLight.position.set(-12, 16, 14);
+    placeOnBund(ramayya, 0.7, -0.58); ramayya.userData.setCell(0, 0); animateHD2D(ramayya, t, 'greet', 0);
+    placeOnBund(subbarao, lerp(-2.2, 0.0, u), 0.72); subbarao.userData.setCell(1, 1); animateHD2D(subbarao, t, 'walk', 1.2);
+    charLight = 0xffe6b2; charAmb = 0x5c6878; charRim = 0xffc864; charRimStr = 0.78;
+    hd2dPass.uniforms.uFade.value = 0.2 + 0.8*smoothstep(3.15, 3.38, t);
+  }
+  // SHOT 3 (7.00 - 10.90s): HERO 3D ORBIT — RAMAYYA + LAKSHMI WALKING PAST WITH GOLDEN BASKET!
+  else if (t < 10.90) {
+    konaseemaGroup.visible = true;
+    const u = easeInOutCubic((t - 7.00) / 3.90), bx = riverCenterX(0.5) - 3.4;
+    const ang = lerp(0.14, -0.78, u), rad = lerp(5.6, 6.0, u);
+    camera.position.set(bx + Math.sin(ang)*rad, lerp(2.05, 2.45, u), 0.5 + Math.cos(ang)*rad);
+    camera.lookAt(bx + 0.1, 1.32, 0.2);
+    const sx = lerp(-12, 14, u), isWarm = smoothstep(0.30, 0.72, u);
+    sunLight.position.set(sx, 16, 14); sunLight.color.setHex(0xc8e4ff).lerp(new THREE.Color(0xffd682), isWarm);
+    skyUniforms.uTopColor.value.setHex(0x285686).lerp(new THREE.Color(0x3672b0), isWarm);
+    skyUniforms.uCloudCover.value = lerp(0.58, 0.36, isWarm); skyUniforms.uCloudDark.value = lerp(0.35, 0.16, isWarm);
+    placeOnBund(ramayya, 0.5, -0.55);
+    ramayya.userData.setCell(u < 0.45 ? 0 : 2, u < 0.45 ? 0 : 1);
+    animateHD2D(ramayya, t, u < 0.45 ? 'greet' : 'shield', 0);
+    placeOnBund(lakshmi, lerp(-2.6, 0.2, u), 0.72); lakshmi.userData.setCell(1, 0); animateHD2D(lakshmi, t, 'walk_basket', 0.5);
+    charLight = isWarm > 0.5 ? 0xffdc92 : 0xd0e6ff; charAmb = 0x586678; charRim = isWarm > 0.5 ? 0xffbe56 : 0x92c8ff; charRimStr = 0.80;
+  }
+  // SHOT 4 (10.90 - 16.00s): AERIAL PCG VALLEY SPLIT — FLOODED ROW-PLANTED PADDY + 4 ACTIVE 2.5D CHARACTERS!
+  else if (t < 16.00) {
+    konaseemaGroup.visible = true;
+    const u = easeOutCubic((t - 10.90) / 5.10); fov = lerp(38, 46, u);
+    camera.position.set(lerp(2.4, 2.8, u), lerp(5.8, 8.2, u), lerp(12.2, 16.8, u)); camera.lookAt(2.8, 0.8, -3.5);
+    skyUniforms.uTopColor.value.setHex(0x245082); skyUniforms.uMidColor.value.setHex(0x7caac8); skyUniforms.uBotColor.value.setHex(0xf4d298);
+    skyUniforms.uCloudCover.value = 0.56; skyUniforms.uCloudDark.value = 0.34;
+    sunLight.color.setHex(0xffe0a0); sunLight.intensity = 2.45; sunLight.position.set(14, 18, 14);
+    paddyWaterUniforms.uRainRipples.value = smoothstep(12.8, 13.5, t) * 0.7;
+    updateRain(t, smoothstep(12.8, 13.5, t)*0.55, -0.18, -16, 1.5);
+    placeOnPaddy(lakshmi, -2.2, -1.8); lakshmi.userData.setCell(0, 0); animateHD2D(lakshmi, t, 'plant', 0.0);
+    placeOnPaddy(suri, -4.4, -4.2); suri.userData.setCell(3, 1); animateHD2D(suri, t, 'plant', 1.4);
+    placeOnPaddy(ramayya, 7.2, -1.8); ramayya.userData.setCell(1, 1); animateHD2D(ramayya, t, 'harvest', 0.5);
+    placeOnPaddy(seetha, 9.0, -4.2); seetha.userData.setCell(2, 0); animateHD2D(seetha, t, 'walk', 1.1);
+    charLight = 0xffe0a0; charAmb = 0x5c6a78; charRim = 0xffd278; charRimStr = 0.68;
+    hd2dPass.uniforms.uBlurStrength.value = 2.0; hd2dPass.uniforms.uFocusBand.value = 0.22;
+  }
+  // SHOT 5 (16.00 - 18.74s): LOW FLY-DOWN OVER WINDING BOULDER-LINED GODAVARI RIVER!
+  else if (t < 18.74) {
+    konaseemaGroup.visible = true;
+    const u = easeInOutCubic((t - 16.00) / 2.74), cz = lerp(11.0, -2.5, u);
+    camera.position.set(riverCenterX(cz), lerp(3.8, 1.9, u), cz); camera.lookAt(riverCenterX(cz - 10), 0.6, cz - 12);
+    skyUniforms.uTopColor.value.setHex(0x2262a6); skyUniforms.uCloudCover.value = 0.50;
+    sunLight.color.setHex(0xffe8b8); sunLight.intensity = 2.5; sunLight.position.set(-12, 18, 12);
+    waterUniforms.uSpeed.value = 1.7;
+  }
+  // SHOT 6 (18.74 - 26.80s): JUNE 1ST DOWLESWARAM BARRAGE — VENKANNA OPERATING GATES!
+  else if (t < 26.80) {
+    barrageGroup.visible = true; venkanna.visible = true;
+    const u = (t - 18.74) / 8.06, gateOpen = easeInOutCubic(clamp((t - 19.6) / 3.2));
+    for (let i = 0; i < barrageGates.length; i++) {
+      barrageGates[i].position.y = lerp(0.9, 3.05, gateOpen);
+      const pulse = 1.0 + Math.sin(t*11.0 + i*1.3)*0.06;
+      barrageSpills[i].scale.set(1.0, lerp(0.02, 1.15*pulse, gateOpen), 1.0);
+      barrageSpills[i].position.z = lerp(-5.8, -3.4, gateOpen);
+    }
+    waterUniforms.uSpeed.value = lerp(0.6, 2.8, gateOpen);
+    venkanna.position.set(lerp(-2.4, 1.8, easeInOutCubic(u)), 4.65, -5.8);
+    venkanna.userData.setCell(0, 1);
+    animateHD2D(venkanna, t, u < 0.65 ? 'walk' : 'operate', 0);
+    fov = 44;
+    camera.position.set(lerp(-3.0, 2.8, easeInOutCubic(u)), lerp(5.4, 6.4, u), lerp(9.4, 12.6, u));
+    camera.lookAt(0.0, lerp(3.4, 2.4, u), -5.8);
+    skyUniforms.uTopColor.value.setHex(0x28609c); skyUniforms.uCloudCover.value = 0.55; skyUniforms.uCloudDark.value = 0.26;
+    sunLight.color.setHex(0xffe6b2); sunLight.intensity = 2.5; sunLight.position.set(-14, 18, 16);
+    charLight = 0xffe6b2; charAmb = 0x5c6878; charRim = 0xffd074; charRimStr = 0.75;
+  }
+  // SHOT 7 (26.80 - 32.80s): FIRST MONSOON RAINDROPS — RAMAYYA & LAKSHMI WALKING TO FLOODED PADDY!
+  else if (t < 32.80) {
+    konaseemaGroup.visible = true;
+    const u = (t - 26.80) / 6.00, wz = lerp(2.2, -0.6, easeInOutCubic(u)), bx = riverCenterX(wz) - 3.4;
+    camera.position.set(lerp(bx - 2.0, bx + 1.4, easeInOutCubic(u)), lerp(2.2, 2.5, u), wz + 5.6);
+    camera.lookAt(bx, 1.25, wz - 0.5);
+    skyUniforms.uTopColor.value.setHex(0x1c324a); skyUniforms.uMidColor.value.setHex(0x46647e); skyUniforms.uBotColor.value.setHex(0x829eae);
+    skyUniforms.uCloudCover.value = 0.82; skyUniforms.uCloudDark.value = 0.72; skyUniforms.uCloudSpeed.value = 0.35;
+    sunLight.color.setHex(0xa8d0f2); sunLight.intensity = 2.05; sunLight.position.set(-12, 16, 14);
+    paddyLeft.uHeightScale.value = 0.25; paddyRight.uHeightScale.value = 0.25; paddyRight.uGoldMix.value = 0.0;
+    paddyWaterUniforms.uRainRipples.value = smoothstep(27.2, 28.5, t);
+    updateRain(t, smoothstep(27.0, 28.5, t)*0.68, -0.22);
+    placeOnBund(ramayya, wz, -0.52); ramayya.userData.setCell(1, 0); animateHD2D(ramayya, t, 'walk', 0);
+    placeOnBund(lakshmi, wz - 0.95, 0.44); lakshmi.userData.setCell(0, 0); animateHD2D(lakshmi, t, 'walk', 1.4);
+    charLight = 0xb8daf6; charAmb = 0x4a5e70; charRim = 0x8cc8f2; charRimStr = 0.70;
+    hd2dPass.uniforms.uWarmth.value = -0.08;
+  }
+  // SHOT 8 (32.80 - 37.60s): FLOODED ROW-PLANTED PADDY + 2.5D FARMERS PLANTING NAATLU!
+  else if (t < 37.60) {
+    konaseemaGroup.visible = true;
+    const u = easeInOutCubic((t - 32.80) / 4.80);
+    const growth = lerp(0.38, 1.08, smoothstep(0.20, 0.95, u));
+    paddyLeft.uHeightScale.value = growth; paddyRight.uHeightScale.value = growth; paddyLeft.uGoldMix.value = paddyRight.uGoldMix.value = 0.0;
+    paddyWaterUniforms.uRainRipples.value = 0.95;
+    updateRain(t, 0.48, -0.18);
+    camera.position.set(lerp(-1.8, -4.6, u), lerp(3.1, 4.4, u), lerp(4.2, 6.8, u));
+    camera.lookAt(lerp(-4.6, -5.8, u), 0.55, -3.2);
+    skyUniforms.uTopColor.value.setHex(0x284e68); skyUniforms.uMidColor.value.setHex(0x5e8fa4); skyUniforms.uBotColor.value.setHex(0xa8c8be);
+    skyUniforms.uCloudCover.value = 0.72; skyUniforms.uCloudDark.value = 0.48;
+    sunLight.color.setHex(0xd4f4e4); sunLight.intensity = 2.2; sunLight.position.set(-14, 16, 14);
+    placeOnPaddy(lakshmi, -3.6, -1.6); lakshmi.userData.setCell(0, 0); animateHD2D(lakshmi, t, 'plant', 0.0);
+    placeOnPaddy(suri, -6.0, -3.4); suri.userData.setCell(3, 1); animateHD2D(suri, t, 'plant', 1.2);
+    placeOnPaddy(ramayya, -4.0, -5.2); ramayya.userData.setCell(1, 0); animateHD2D(ramayya, t, 'plant', 2.4);
+    charLight = 0xd8f6e8; charAmb = 0x4e6468; charRim = 0x9ce2cc; charRimStr = 0.68;
+  }
+  // SHOT 9 (37.60 - 44.40s): OCT-NOV CYCLONE STORM — 2.5D RAMAYYA & LAKSHMI BRACING AGAINST GALE!
+  else if (t < 44.40) {
+    konaseemaGroup.visible = true;
+    const u = (t - 37.60) / 6.80, storm = smoothstep(0, 0.25, u), bx = riverCenterX(0.6) - 3.4;
+    palmWind = 0.28 * storm; paddyLeft.uStormWind.value = paddyRight.uStormWind.value = storm;
+    paddyLeft.uGoldMix.value = 0.15; paddyRight.uGoldMix.value = 0.25;
+    paddyWaterUniforms.uRainRipples.value = 1.0;
+    updateRain(t, 0.85, -1.15);
+    camera.position.set(bx + lerp(1.6, -1.2, u) + Math.sin(t*22)*0.04*storm, 2.15 + Math.cos(t*17)*0.03*storm, lerp(6.0, 5.2, u));
+    camera.lookAt(bx, 1.30, 0.2);
+    const flash = Math.exp(-Math.pow((t-39.8)/0.14, 2))*0.55 + Math.exp(-Math.pow((t-42.1)/0.16, 2))*0.65;
+    hd2dPass.uniforms.uFlash.value = flash;
+    skyUniforms.uTopColor.value.setHex(0x101c28); skyUniforms.uMidColor.value.setHex(0x263c4e); skyUniforms.uBotColor.value.setHex(0x4a6070);
+    skyUniforms.uCloudCover.value = 0.94; skyUniforms.uCloudDark.value = 0.92; skyUniforms.uCloudSpeed.value = 0.65;
+    sunLight.color.setHex(0x98c0e0); sunLight.intensity = 2.0 + flash*2.5; sunLight.position.set(-14, 15, 14);
+    placeOnBund(ramayya, 0.6, -0.50); ramayya.userData.setCell(0, 1); animateHD2D(ramayya, t, 'storm', 0);
+    placeOnBund(lakshmi, -0.4, 0.48); lakshmi.userData.setCell(3, 0); animateHD2D(lakshmi, t, 'storm', 1.1);
+    charLight = flash > 0.15 ? 0xd8f0ff : 0x9ec4e4; charAmb = 0x3a4c5e; charRim = 0xb8e0ff; charRimStr = 0.85 + flash * 0.9;
+    hd2dPass.uniforms.uWarmth.value = -0.14;
+  }
+  // SHOT 10 (44.40 - 51.20s): DECEMBER SUNRISE & SANKRANTI HARVEST — CHINNA'S JOYFUL JUMP!
+  else if (t < 51.20) {
+    konaseemaGroup.visible = true;
+    const u = easeInOutCubic((t - 44.40) / 6.80), bx = riverCenterX(0.6) - 3.4;
+    paddyLeft.uGoldMix.value = paddyRight.uGoldMix.value = 1.0;
+    camera.position.set(bx + lerp(-1.5, 1.6, u), lerp(2.15, 2.35, u), lerp(6.4, 7.1, u)); camera.lookAt(bx, 1.32, -0.3);
+    skyUniforms.uTopColor.value.setHex(0x4a5e86); skyUniforms.uMidColor.value.setHex(0xc8a898); skyUniforms.uBotColor.value.setHex(0xffd494);
+    skyUniforms.uCloudCover.value = 0.42; skyUniforms.uCloudDark.value = 0.14;
+    sunLight.color.setHex(0xffcf78); sunLight.intensity = 2.55; sunLight.position.set(-14, 13, 14);
+    placeOnBund(ramayya, 0.6, -0.62); ramayya.userData.setCell(1, 1); animateHD2D(ramayya, t, 'harvest', 0);
+    placeOnBund(lakshmi, lerp(-1.8, -0.2, u), 0.64); lakshmi.userData.setCell(1, 0); animateHD2D(lakshmi, t, 'walk_basket', 1.2);
+    placeOnBund(chinna, 1.15, 0.06); chinna.userData.setCell(2, 1); animateHD2D(chinna, t, 'jump', 0.2);
+    placeOnBund(subbarao, -2.2, -0.68); subbarao.userData.setCell(1, 1); animateHD2D(subbarao, t, 'greet', 1.8);
+    charLight = 0xffd482; charAmb = 0x625c68; charRim = 0xffbe52; charRimStr = 0.88;
+    hd2dPass.uniforms.uWarmth.value = 0.14;
+  }
+  // SHOT 11 (51.20 - 56.20s): RAIN STOPS — RAMAYYA LOOKING OUT AT GODAVARI CANAL (2.5D BACK VIEW!)
+  else if (t < 56.20) {
+    konaseemaGroup.visible = true;
+    const u = easeInOutCubic((t - 51.20) / 5.00), wz = lerp(1.6, -0.8, u), bx = riverCenterX(wz) - 3.4;
+    paddyLeft.uHeightScale.value = paddyRight.uHeightScale.value = 0.20; paddyLeft.uGoldMix.value = paddyRight.uGoldMix.value = 0.85;
+    camera.position.set(bx + lerp(-0.3, 0.9, u), lerp(2.2, 2.5, u), wz + lerp(4.8, 5.6, u)); camera.lookAt(bx + 0.5, 1.30, wz - 1.5);
+    skyUniforms.uTopColor.value.setHex(0x5282b4); skyUniforms.uMidColor.value.setHex(0xa8cce0); skyUniforms.uBotColor.value.setHex(0xede6d2);
+    skyUniforms.uCloudCover.value = 0.14; skyUniforms.uCloudDark.value = 0.10;
+    sunLight.color.setHex(0xfff0d0); sunLight.intensity = 2.25; sunLight.position.set(12, 17, 14);
+    placeOnBund(ramayya, wz, 0.0); ramayya.userData.setCell(3, 0); animateHD2D(ramayya, t, 'walk', 0);
+    charLight = 0xfff0d0; charAmb = 0x5c6a78; charRim = 0xffe0a0; charRimStr = 0.72;
+  }
+  // SHOT 12 (56.20 - 62.10s): JAN-FEB ROTATIONAL CANAL MAGIC — VENKANNA OPERATING STONE SLUICE!
+  else if (t < 62.10) {
+    konaseemaGroup.visible = true;
+    const u = (t - 56.20) / 5.90, sx = riverCenterX(-10.5);
+    sluiceGates[0].position.y = 0.62 + Math.max(0, Math.sin(t*2.2))*0.72;
+    sluiceGates[1].position.y = 0.62 + Math.max(0, Math.cos(t*2.2))*0.72;
+    waterUniforms.uSpeed.value = 2.2; paddyLeft.uHeightScale.value = paddyRight.uHeightScale.value = 0.45; paddyLeft.uGoldMix.value = paddyRight.uGoldMix.value = 0.0;
+    camera.position.set(sx + lerp(2.0, -1.0, easeInOutCubic(u)), lerp(3.4, 3.1, u), lerp(-1.2, -3.2, u)); camera.lookAt(sx, 2.35, -10.5);
+    skyUniforms.uTopColor.value.setHex(0x246eb8); skyUniforms.uCloudCover.value = 0.25;
+    sunLight.color.setHex(0xfff0c4); sunLight.intensity = 2.5; sunLight.position.set(-14, 18, 12);
+    venkanna.visible = true; venkanna.position.set(sx + lerp(-1.2, 0.9, easeInOutCubic(u)), 1.90, -10.2);
+    venkanna.userData.setCell(0, 1);
+    animateHD2D(venkanna, t, u < 0.6 ? 'walk' : 'operate', 0);
+    charLight = 0xfff0c4; charAmb = 0x586878; charRim = 0xffdc88; charRimStr = 0.78;
+  }
+  // SHOT 13 (62.10 - 69.50s): DALWA GOLDEN SUN — RAMAYYA SHIELDING EYES + SEETHA WITH SICKLE!
+  else if (t < 69.50) {
+    konaseemaGroup.visible = true;
+    const u = easeInOutCubic((t - 62.10) / 7.40), bx = riverCenterX(0.5) - 3.4;
+    paddyLeft.uHeightScale.value = 1.15; paddyRight.uHeightScale.value = 1.25;
+    paddyLeft.uGoldMix.value = lerp(0.15, 0.65, u); paddyRight.uGoldMix.value = 1.0;
+    camera.position.set(bx + lerp(-2.2, 2.0, u), lerp(2.1, 2.4, u), lerp(5.6, 6.0, u)); camera.lookAt(bx, 1.30, 0.2);
+    skyUniforms.uTopColor.value.setHex(0x186ac4); skyUniforms.uMidColor.value.setHex(0x6ac0ee); skyUniforms.uBotColor.value.setHex(0xffe8a6);
+    skyUniforms.uCloudCover.value = 0.03;
+    sunLight.color.setHex(0xffe69c); sunLight.intensity = 2.7; sunLight.position.set(14, 19, 14);
+    placeOnBund(ramayya, 0.6, -0.62); ramayya.userData.setCell(2, 1); animateHD2D(ramayya, t, 'shield', 0);
+    placeOnBund(seetha, lerp(-2.4, 0.2, u), 0.72); seetha.userData.setCell(2, 0); animateHD2D(seetha, t, 'walk', 1.2);
+    charLight = 0xffe69c; charAmb = 0x626670; charRim = 0xffc84e; charRimStr = 0.85;
+    hd2dPass.uniforms.uWarmth.value = 0.12;
+  }
+  // SHOT 14 (69.50 - 78.30s): APRIL-MAY HARVEST WALK (RAMAYYA + LAKSHMI) -> 2-SEASON FINALE!
+  else if (t < 78.30) {
+    konaseemaGroup.visible = true;
+    if (t < 73.20) {
+      const u = (t - 69.50) / 3.70, walkZ = lerp(2.4, -1.6, u), bx = riverCenterX(walkZ) - 3.4;
+      paddyLeft.uGoldMix.value = paddyRight.uGoldMix.value = 1.0;
+      placeOnBund(ramayya, walkZ, -0.48); ramayya.userData.setCell(2, 0); animateHD2D(ramayya, t, 'walk', 0);
+      placeOnBund(lakshmi, walkZ - 1.5, 0.58); lakshmi.userData.setCell(1, 0); animateHD2D(lakshmi, t, 'walk_basket', 1.6);
+      camera.position.set(bx + 3.6, 2.25, walkZ + 4.4); camera.lookAt(bx, 1.32, walkZ - 0.6);
+      skyUniforms.uTopColor.value.setHex(0x2862a4); skyUniforms.uBotColor.value.setHex(0xffd28c); skyUniforms.uCloudCover.value = 0.30;
+      sunLight.color.setHex(0xffd888); sunLight.intensity = 2.55; sunLight.position.set(14, 15, walkZ + 12);
+      charLight = 0xffda8c; charAmb = 0x60646e; charRim = 0xffc254; charRimStr = 0.84;
+    } else {
+      const u = easeOutCubic((t - 73.20) / 5.10); fov = lerp(40, 46, u);
+      camera.position.set(2.6, lerp(5.6, 8.4, u), lerp(11.8, 17.0, u)); camera.lookAt(2.6, 0.8, -3.5);
+      skyUniforms.uTopColor.value.setHex(0x245a98); skyUniforms.uBotColor.value.setHex(0xf8da9e); skyUniforms.uCloudCover.value = 0.50;
+      sunLight.color.setHex(0xffe2a2); sunLight.intensity = 2.5; sunLight.position.set(14, 18, 14);
+      paddyWaterUniforms.uRainRipples.value = 0.6;
+      updateRain(t, 0.38, -0.18, -16, 1.5);
+      placeOnPaddy(lakshmi, -2.2, -1.8); lakshmi.userData.setCell(0, 0); animateHD2D(lakshmi, t, 'plant', 0);
+      placeOnPaddy(suri, -4.4, -4.2); suri.userData.setCell(3, 1); animateHD2D(suri, t, 'plant', 1.3);
+      placeOnPaddy(ramayya, 7.2, -1.8); ramayya.userData.setCell(1, 1); animateHD2D(ramayya, t, 'harvest', 0.4);
+      placeOnPaddy(seetha, 9.0, -4.2); seetha.userData.setCell(2, 0); animateHD2D(seetha, t, 'walk', 1.1);
+      charLight = 0xffe2a2; charAmb = 0x5c6876; charRim = 0xffd072; charRimStr = 0.72;
+      hd2dPass.uniforms.uBlurStrength.value = 2.0; hd2dPass.uniforms.uFocusBand.value = 0.22;
+    }
+  }
+  // SHOT 15 (78.30 - 89.67s): EVERGREEN KONASEEMA FAMILY -> CRISP 3D PLATE OF ANNAM!
+  else {
+    if (t < 82.85) {
+      konaseemaGroup.visible = true;
+      const u = easeInOutCubic((t - 78.30) / 4.55), bx = riverCenterX(0.6) - 3.4;
+      camera.position.set(bx + lerp(-1.4, 1.4, u), lerp(2.1, 2.4, u), lerp(6.4, 7.1, u)); camera.lookAt(bx, 1.32, 0.2);
+      skyUniforms.uTopColor.value.setHex(0x2868a8); skyUniforms.uMidColor.value.setHex(0x88c2d8); skyUniforms.uBotColor.value.setHex(0xffde9e);
+      skyUniforms.uCloudCover.value = 0.42; skyUniforms.uCloudDark.value = 0.16;
+      sunLight.color.setHex(0xffe29c); sunLight.intensity = 2.55; sunLight.position.set(-12, 16, 14);
+      placeOnBund(ramayya, 0.6, -0.68); ramayya.userData.setCell(0, 0); animateHD2D(ramayya, t, 'greet', 0);
+      placeOnBund(subbarao, -0.4, 0.68); subbarao.userData.setCell(1, 1); animateHD2D(subbarao, t, 'greet', 1.2);
+      placeOnBund(chinna, 1.15, 0.02); chinna.userData.setCell(2, 1); animateHD2D(chinna, t, 'jump', 0.4);
+      charLight = 0xffe29c; charAmb = 0x5c6878; charRim = 0xffca64; charRimStr = 0.82;
+      hd2dPass.uniforms.uFade.value = 1.0 - smoothstep(82.45, 82.85, t)*0.82;
+    } else {
+      annamGroup.visible = true; konaseemaGroup.visible = true;
+      const u = easeOutCubic((t - 82.85) / 6.82);
+      camera.position.set(lerp(-0.9, 0.8, u), lerp(4.75, 4.15, u), lerp(6.4, 5.45, u)); camera.lookAt(0.0, 1.65, 0.1);
+      skyUniforms.uTopColor.value.setHex(0x365c8a); skyUniforms.uMidColor.value.setHex(0xc4a488); skyUniforms.uBotColor.value.setHex(0xffd288);
+      skyUniforms.uCloudCover.value = 0.36; skyUniforms.uCloudDark.value = 0.16;
+      sunLight.color.setHex(0xffd896); sunLight.intensity = 2.5; sunLight.position.set(-8, 12, 8);
+      for (const sm of steamWisps) {
+        const cy = (t * sm.userData.spd + sm.userData.phase) % 2.0;
+        sm.position.set(sm.userData.ox + Math.sin(t*1.4 + sm.userData.phase)*0.08, 1.95 + cy*0.48, sm.userData.oz);
+        sm.scale.setScalar(0.4 + cy*0.25); sm.material.opacity = Math.sin((cy/2.0)*Math.PI)*0.09; sm.lookAt(camera.position);
+      }
+      hd2dPass.uniforms.uBlurStrength.value = 1.6; hd2dPass.uniforms.uWarmth.value = 0.12;
+      hd2dPass.uniforms.uFade.value = (0.18 + 0.82*smoothstep(82.85, 83.25, t)) * (1.0 - smoothstep(88.90, 89.67, t));
+    }
+  }
+
+  syncAllVisible(charLight, charAmb, charRim, charRimStr);
+
+  for (const p of palms) {
+    const cr = p.userData.crown;
+    cr.rotation.z = Math.sin(t*(1.5 + palmWind*12) + p.userData.phase)*palmWind + (palmWind > 0.15 ? 0.22 : 0);
+    cr.rotation.x = Math.cos(t*1.2 + p.userData.phase)*(palmWind*0.6);
+  }
+  if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
+  composer.render();
+  drawHUD(t);
+}
+
+function captureFrame(t, quality = 0.91) {
+  drawAt(t); outCtx.clearRect(0, 0, W, H); outCtx.drawImage(glCanvas, 0, 0); outCtx.drawImage(hudCanvas, 0, 0);
+  return outCanvas.toDataURL('image/jpeg', quality);
+}
+
+window.OP = { ready: false, bootError: null, duration: () => DURATION, draw: drawAt, frame: captureFrame };
+boot();
+</script>
+</body>
+</html>

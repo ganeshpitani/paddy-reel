@@ -1,0 +1,25 @@
+# Videos
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.webm
+
+# Large audio / raw working files
+*.wav
+*.raw
+
+# Rendered frame sequences and intermediate build/render outputs
+frames/
+preview_frames/
+renders/
+work/
+check60/
+v4_slices/
+final/
+
+# Logs and engine cache
+*.log
+.godot/
+node_modules/
+__pycache__/

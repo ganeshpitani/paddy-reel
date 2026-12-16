@@ -1,0 +1,124 @@
+[gd_scene load_steps=16 format=3]
+
+[ext_resource type="Script" path="res://scripts/konaseema_hd2d.gd" id="1_main"]
+[ext_resource type="Shader" path="res://shaders/godavari_water.gdshader" id="2_water"]
+
+[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_1"]
+sky_top_color = Color(0.09, 0.40, 0.84, 1)
+sky_horizon_color = Color(0.56, 0.80, 0.96, 1)
+sky_curve = 0.08
+ground_bottom_color = Color(0.18, 0.28, 0.14, 1)
+ground_horizon_color = Color(0.66, 0.78, 0.82, 1)
+sun_angle_max = 18.0
+
+[sub_resource type="Sky" id="Sky_1"]
+sky_material = SubResource("ProceduralSkyMaterial_1")
+
+[sub_resource type="Environment" id="Environment_1"]
+background_mode = 2
+sky = SubResource("Sky_1")
+ambient_light_source = 3
+ambient_light_energy = 0.52
+tonemap_mode = 2
+tonemap_exposure = 0.92
+glow_enabled = true
+glow_intensity = 0.12
+fog_enabled = true
+fog_light_color = Color(0.64, 0.80, 0.92, 1)
+fog_density = 0.0020
+
+[sub_resource type="BoxMesh" id="BoxMesh_dry"]
+size = Vector3(54.0, 0.4, 22.0)
+
+[sub_resource type="BoxMesh" id="BoxMesh_bund"]
+size = Vector3(3.4, 0.42, 42.0)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_rim"]
+albedo_color = Color(0.28, 0.52, 0.20, 1)
+roughness = 0.90
+
+[sub_resource type="BoxMesh" id="BoxMesh_rim"]
+size = Vector3(3.75, 0.08, 42.0)
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_water"]
+shader = ExtResource("2_water")
+
+[sub_resource type="PlaneMesh" id="PlaneMesh_water"]
+size = Vector2(46.0, 48.0)
+subdivide_width = 48
+subdivide_depth = 48
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_gold_bed"]
+albedo_color = Color(0.54, 0.44, 0.22, 1)
+roughness = 0.92
+
+[sub_resource type="BoxMesh" id="BoxMesh_gold_bed"]
+size = Vector3(22.0, 0.22, 44.0)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_right_bank"]
+albedo_color = Color(0.30, 0.50, 0.20, 1)
+roughness = 0.90
+
+[sub_resource type="BoxMesh" id="BoxMesh_right_bank"]
+size = Vector3(1.6, 0.36, 44.0)
+
+[node name="KonaseemaHD2D" type="Node3D"]
+script = ExtResource("1_main")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_1")
+
+[node name="SunLight" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.788011, 0.411703, -0.457646, 0, 0.743145, 0.669131, 0.615661, -0.527282, 0.585606, -12, 14, 10)
+light_color = Color(1, 0.95, 0.85, 1)
+light_energy = 1.48
+shadow_enabled = true
+shadow_bias = 0.03
+shadow_blur = 1.8
+
+[node name="DryPlain" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.20, 18.0)
+mesh = SubResource("BoxMesh_dry")
+
+[node name="EarthenBund" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.21, -14.0)
+mesh = SubResource("BoxMesh_bund")
+
+[node name="BundGrassRim" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.06, -14.0)
+mesh = SubResource("BoxMesh_rim")
+surface_material_override/0 = SubResource("StandardMaterial3D_rim")
+
+[node name="GodavariWater" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.0, -0.22, -16.0)
+mesh = SubResource("PlaneMesh_water")
+surface_material_override/0 = SubResource("ShaderMaterial_water")
+
+[node name="RightCanalBank" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 8.0, -0.20, -14.0)
+mesh = SubResource("BoxMesh_right_bank")
+surface_material_override/0 = SubResource("StandardMaterial3D_right_bank")
+
+[node name="GoldenDalwaBed" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 19.5, -0.26, -14.0)
+mesh = SubResource("BoxMesh_gold_bed")
+surface_material_override/0 = SubResource("StandardMaterial3D_gold_bed")
+
+[node name="WorldProps" type="Node3D" parent="."]
+
+[node name="KonaseemaFarmer" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)
+
+[node name="AnimatedSprite3D" type="AnimatedSprite3D" parent="KonaseemaFarmer"]
+centered = false
+offset = Vector2(-384, 0)
+pixel_size = 0.00192
+billboard = 2
+shaded = true
+alpha_cut = 2
+alpha_scissor_threshold = 0.45
+cast_shadow = 1
+
+[node name="Camera3D" type="Camera3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 0.99, 0.14, 0, -0.14, 0.99, -0.6, 1.05, 15.2)
+fov = 44.0

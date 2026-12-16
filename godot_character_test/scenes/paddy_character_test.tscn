@@ -1,0 +1,100 @@
+[gd_scene load_steps=11 format=3]
+
+[ext_resource type="Script" path="res://scripts/paddy_test_scene.gd" id="1_scene"]
+[ext_resource type="Script" path="res://scripts/farmer_character.gd" id="2_farmer"]
+
+[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_1"]
+sky_top_color = Color(0.28, 0.54, 0.82, 1)
+sky_horizon_color = Color(0.96, 0.78, 0.54, 1)
+ground_bottom_color = Color(0.24, 0.30, 0.16, 1)
+ground_horizon_color = Color(0.82, 0.68, 0.46, 1)
+sun_angle_max = 28.0
+
+[sub_resource type="Sky" id="Sky_1"]
+sky_material = SubResource("ProceduralSkyMaterial_1")
+
+[sub_resource type="Environment" id="Environment_1"]
+background_mode = 2
+sky = SubResource("Sky_1")
+ambient_light_source = 3
+ambient_light_energy = 0.42
+tonemap_mode = 2
+tonemap_exposure = 0.88
+glow_enabled = true
+glow_intensity = 0.15
+fog_enabled = true
+fog_light_color = Color(0.88, 0.76, 0.56, 1)
+fog_density = 0.008
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_bund"]
+albedo_color = Color(0.42, 0.31, 0.20, 1)
+roughness = 0.94
+
+[sub_resource type="BoxMesh" id="BoxMesh_bund"]
+size = Vector3(2.3, 0.36, 14.0)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_water"]
+albedo_color = Color(0.22, 0.44, 0.38, 1)
+metallic = 0.15
+roughness = 0.18
+
+[sub_resource type="PlaneMesh" id="PlaneMesh_water"]
+size = Vector2(28.0, 28.0)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_grass_strip"]
+albedo_color = Color(0.32, 0.52, 0.21, 1)
+roughness = 0.88
+
+[sub_resource type="BoxMesh" id="BoxMesh_grass_strip"]
+size = Vector3(2.46, 0.06, 14.0)
+
+[node name="PaddyCharacterTest" type="Node3D"]
+script = ExtResource("1_scene")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_1")
+
+[node name="SunLight" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.766044, -0.492404, 0.413176, 0, 0.642788, 0.766044, -0.642788, -0.586824, 0.492404, 0, 8, 0)
+light_color = Color(1, 0.94, 0.84, 1)
+light_energy = 1.38
+shadow_enabled = true
+shadow_bias = 0.03
+shadow_blur = 1.6
+
+[node name="EarthenBund" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.18, 0)
+mesh = SubResource("BoxMesh_bund")
+surface_material_override/0 = SubResource("StandardMaterial3D_bund")
+
+[node name="BundGrassRim" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.05, 0)
+mesh = SubResource("BoxMesh_grass_strip")
+surface_material_override/0 = SubResource("StandardMaterial3D_grass_strip")
+
+[node name="PaddyWaterPlane" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.22, 0)
+mesh = SubResource("PlaneMesh_water")
+surface_material_override/0 = SubResource("StandardMaterial3D_water")
+
+[node name="PaddyProps" type="Node3D" parent="."]
+
+[node name="KonaseemaFarmer" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)
+script = ExtResource("2_farmer")
+
+[node name="AnimatedSprite3D" type="AnimatedSprite3D" parent="KonaseemaFarmer"]
+centered = false
+offset = Vector2(-384, 0)
+pixel_size = 0.00185
+billboard = 2
+shaded = true
+alpha_cut = 2
+alpha_scissor_threshold = 0.5
+cast_shadow = 1
+
+[node name="CameraRig" type="Node3D" parent="."]
+
+[node name="Camera3D" type="Camera3D" parent="CameraRig"]
+transform = Transform3D(1, 0, 0, 0, 0.98, 0.19, 0, -0.19, 0.98, 0, 1.45, 3.65)
+fov = 44.0
